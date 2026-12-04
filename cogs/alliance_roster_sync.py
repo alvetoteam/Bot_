@@ -689,25 +689,51 @@ class RosterIntervalModal(discord.ui.Modal, title="Automatic Scan Interval"):
 
 class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
     base_url = discord.ui.TextInput(label="Base URL", default="https://api.mightpulse.com", max_length=200)
-    api_key = discord.ui.TextInput(label="API Key", required=False, style=discord.TextStyle.short, max_length=300)
-    path = discord.ui.TextInput(label="Alliance endpoint path", default="/v1/alliances/{kid}/{tag}?include=info,roster&wait=30", max_length=300)
-    def __init__(self,cog):
+    api_key = discord.ui.TextInput(
+        label="API Key (leave blank to keep current)",
+        required=False, style=discord.TextStyle.short, max_length=300,
+    )
+    path = discord.ui.TextInput(
+        label="Alliance endpoint path",
+        default="/v1/alliances/{kid}/{tag}?include=info,roster&wait=30",
+        max_length=300,
+    )
+    roster_path = discord.ui.TextInput(
+        label="Member list JSON path", default="members", max_length=100,
+    )
+
+    def __init__(self, cog):
         super().__init__()
-        self.cog=cog
-        self.base_url.default=self.cog.setting("base_url")
-        self.api_key.default=self.cog.setting("api_key")
-        self.path.default=self.cog.setting("alliance_path")
-    async def on_submit(self,interaction):
-        self.cog.set_setting("base_url",str(self.base_url.value).rstrip("/"))
-        self.cog.set_setting("api_key",str(self.api_key.value))
-        self.cog.set_setting("alliance_path",str(self.path.value))
-        await interaction.response.send_message("Roster API settings saved. Check the endpoint and JSON path before the first scan.",ephemeral=True)
+        self.cog = cog
+        self.base_url.default = self.cog.setting("base_url")
+        self.path.default = self.cog.setting("alliance_path")
+        self.roster_path.default = self.cog.setting("roster_path")
+
+    async def on_submit(self, interaction):
+        base_url = str(self.base_url.value).strip().rstrip("/")
+        endpoint = str(self.path.value).strip()
+        roster_path = str(self.roster_path.value).strip()
+        if not base_url or not endpoint or not roster_path:
+            await interaction.response.send_message(
+                "Base URL, endpoint path, and member list path are required.", ephemeral=True
+            )
+            return
+        self.cog.set_setting("base_url", base_url)
+        self.cog.set_setting("alliance_path", endpoint)
+        self.cog.set_setting("roster_path", roster_path)
+        # Never display the saved key in the modal; a blank value preserves it.
+        if str(self.api_key.value or "").strip():
+            self.cog.set_setting("api_key", str(self.api_key.value).strip())
+        await interaction.response.send_message(
+            "Roster API settings saved. Run a scan to verify the connection and response paths.",
+            ephemeral=True,
+        )
 
 class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
     kid = discord.ui.TextInput(label="Kingdom ID (KID)", max_length=8)
     tag = discord.ui.TextInput(label="Alliance Tag (case-sensitive)", max_length=20)
     alliance_name = discord.ui.TextInput(
-        label="Bot alliance name (only if KID has multiple alliances)",
+        label="Bot alliance name (if KID has multiple)",
         required=False, max_length=100,
     )
 
