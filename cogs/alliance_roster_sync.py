@@ -159,6 +159,8 @@ class AllianceRosterSync(commands.Cog):
         path = str(self.setting("alliance_path") or "").strip()
         if not base or not path:
             raise RuntimeError("Roster API base URL and endpoint must be configured.")
+        if "{kid}" not in path or "{tag}" not in path:
+            raise RuntimeError("Alliance endpoint path must include both {kid} and {tag}.")
         try:
             endpoint = path.format(kid=int(kid), tag=quote(str(tag), safe=""))
         except (KeyError, ValueError) as exc:
@@ -543,18 +545,33 @@ class AllianceRosterSync(commands.Cog):
     @tasks.loop(minutes=10)
     async def cleanup_loop(self):
         now = utcnow().isoformat()
-        rows = self.db.execute("SELECT message_id,channel_id FROM report_messages WHERE delete_at<=?", (now,)).fetchall()
+        rows = self.db.execute(
+            "SELECT message_id,channel_id FROM report_messages WHERE delete_at<=?", (now,)
+        ).fetchall()
         for row in rows:
             channel = self.bot.get_channel(row["channel_id"])
-            if channel:
+            if channel is None:
                 try:
-                    await channel.get_partial_message(row["message_id"]).delete()
-                except (discord.NotFound, discord.Forbidden):
-                    pass
-                except Exception:
-                    log.exception("Could not delete expired roster report")
+                    channel = await self.bot.fetch_channel(row["channel_id"])
+                except discord.NotFound:
+                    self.db.execute("DELETE FROM report_messages WHERE message_id=?", (row["message_id"],))
+                    continue
+                except (discord.Forbidden, discord.HTTPException):
+                    log.warning("Cannot access roster report channel %s yet; will retry cleanup.", row["channel_id"])
+                    continue
+            try:
+                await channel.get_partial_message(row["message_id"]).delete()
+            except discord.NotFound:
+                pass
+            except (discord.Forbidden, discord.HTTPException):
+                log.warning("Could not delete expired roster report %s; will retry.", row["message_id"])
+                continue
             self.db.execute("DELETE FROM report_messages WHERE message_id=?", (row["message_id"],))
         self.db.commit()
+
+    @cleanup_loop.before_loop
+    async def before_cleanup_loop(self):
+        await self.bot.wait_until_ready()
 
     async def cog_unload(self):
         self.auto_loop.cancel()
