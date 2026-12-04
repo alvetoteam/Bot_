@@ -626,42 +626,47 @@ class AllianceRosterSync(commands.Cog):
             "SELECT alliance_id,tag,kid,log_channel_id,automatic,auto_register FROM alliance_tags ORDER BY alliance_id"
         ).fetchall()
         embed = discord.Embed(title="Alliance Roster Sync", color=discord.Color.blurple())
+        total_alliances = len(tags)
+        configured_channels = sum(1 for row in tags if row["log_channel_id"])
         embed.description = (
-            f"**Scan interval:** {self.setting('interval_hours')}h\n"
+            f"**Saved alliances:** {total_alliances} · "
+            f"**Report channels:** {configured_channels}/{total_alliances} configured\n"
+            f"**Scan interval:** {self.setting('interval_hours')}h · "
             f"**API:** {'Configured' if self.setting('api_key') and self.setting('base_url') else 'Not configured'}\n"
             "**Auto Remove:** OFF (safe mode)"
         )
         embed.add_field(
-            name="Saved Scan Alliances",
+            name=f"Saved Alliances ({total_alliances}) · Report Channels",
             value="\n".join(
                 f"**{r['tag']}** · KID `{r['kid'] or '—'}` · "
                 f"{'🟢 Automatic' if r['automatic'] else '⚪ Manual'} · "
-                f"Auto-add: {'ON' if r['auto_register'] else 'OFF'} · Reports: "
-                + (f"<#{r['log_channel_id']}>" if r["log_channel_id"] else "channel not selected")
+                f"Auto-add: {'ON' if r['auto_register'] else 'OFF'} · "
+                + (f"Channel: <#{r['log_channel_id']}>" if r['log_channel_id'] else "Channel: not set")
                 for r in tags
-            ) or "No alliances registered.",
+            ) or "No alliances registered yet. Use **New Scan** to add one.",
             inline=False,
         )
         embed.add_field(
             name="Scan & Automation",
             value=(
-                "**Auto Register** — Toggle automatic imports for newly discovered members.\n"
-                "**Auto Remove** — Disabled (safe mode).\n"
-                "**Manual / Automatic** — Choose manual or scheduled scans per alliance.\n"
-                "**Sync Now** — Scan the selected alliance or all alliances.\n"
-                "**Set Interval** — Set the automatic scan interval (1–720 hours)."
+                "**Alliance selector** — Choose one saved alliance, or all saved alliances.\n"
+                "**Auto Register** — Automatically add newly discovered players to Users; existing player records are never overwritten.\n"
+                "**Auto Remove** — Currently disabled to protect player data.\n"
+                "**Manual / Automatic** — Set selected alliances to manual scans or scheduled scans.\n"
+                "**Sync Now** — Start a roster scan for the selected alliance(s).\n"
+                "**Set Interval** — Set how often automatic scans run (1–720 hours)."
             ),
             inline=False,
         )
         embed.add_field(
             name="Setup & Review",
             value=(
-                "**Set API** — Configure API details.\n"
-                "**Test API Connection** — Check API connectivity.\n"
-                "**New Scan** — Find an alliance and queue its members for review.\n"
-                "**Set Report Channel** — Choose where scan reports are sent.\n"
-                "**Review New Members** — Import or keep discovered members without importing.\n"
-                "**Main Menu** — Return to the main menu."
+                "**Set API** — Save the MightPulse API URL, key, endpoint, and roster JSON path.\n"
+                "**Test API Connection** — Verify the saved API credentials and connection.\n"
+                "**New Scan** — Enter a KID, find its alliances, then save an alliance for roster tracking.\n"
+                "**Set Report Channel** — Assign or change the report channel for each saved alliance.\n"
+                "**Review New Members** — Review discovered players; import new records or keep them out of Users.\n"
+                "**Main Menu** — Return to the bot's main menu."
             ),
             inline=False,
         )
