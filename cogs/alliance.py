@@ -151,7 +151,7 @@ class Alliance(commands.Cog):
                         embed = discord.Embed(
                             title="Existing Alliances",
                             description="No alliances found for your permissions.",
-                            color=theme.emColor1
+                            color=theme.headerColor2
                         )
                         await interaction.response.send_message(embed=embed, ephemeral=True)
                         return
@@ -184,7 +184,7 @@ class Alliance(commands.Cog):
             embed = discord.Embed(
                 title="Existing Alliances",
                 description=alliance_list,
-                color=theme.emColor1
+                color=theme.headerColor1
             )
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -300,7 +300,7 @@ class Alliance(commands.Cog):
                     f"└ List all available alliances\n"
                     f"{theme.lowerDivider}"
                 ),
-                color=theme.emColor1
+                color=theme.headerColor1
             )
 
             view = discord.ui.View(timeout=menu_timeout())
@@ -641,7 +641,7 @@ class Alliance(commands.Cog):
                 f"**Total Alliances:** {len(alliances)}\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1
+            color=theme.headerColor2
         )
         embed.set_footer(text="Use the dropdown menu below to select an alliance")
         embed.timestamp = discord.utils.utcnow()
@@ -993,7 +993,7 @@ class PostCreateChannelPromptView(discord.ui.View):
                 f"└ Go to the alliance hub (Channel Setup stays available there)\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
 
     @discord.ui.button(label="Set Up Channels", emoji=theme.settingsIcon, style=discord.ButtonStyle.primary)
