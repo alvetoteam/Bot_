@@ -399,20 +399,7 @@ class BotStartup(commands.Cog):
                         color=discord.Color.green()
                     )
 
-                    status_embed.add_field(
-                        name=f"{theme.pinIcon} Community & Support",
-                        value=(
-                            f"**Documentation:** [Wiki](https://github.com/kingshot-project/Kingshot-Discord-Bot/wiki)\n"
-                            f"**GitHub Repository:** [Kingshot Project](https://github.com/kingshot-project/Kingshot-Discord-Bot)\n"
-                            f"**Discord Community:** [Join our Discord](https://discord.gg/apYByj6K2m)\n"
-                            f"**Bug Reports:** [GitHub Issues](https://github.com/kingshot-project/Kingshot-Discord-Bot/issues)\n\n"
-                            f"☕ **Like the bot?** [Buy me a coffee](https://buymeacoffee.com/justncodes)\n"
-                            f"{theme.lowerDivider}"
-                        ),
-                        inline=False
-                    )
-
-                    status_embed.set_footer(text="Thanks for using the bot! Maintained with ❤️ by the Kingshot Project team.")
+                    status_embed.set_footer(text="Made with love KSA & Nikki ❤️")
 
                     await admin_user.send(embed=status_embed)
 
