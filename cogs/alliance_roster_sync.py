@@ -14,7 +14,6 @@ from typing import Any
 
 import aiohttp
 import discord
-from discord import app_commands
 from discord.ext import commands, tasks
 
 from .permission_handler import PermissionManager
@@ -25,11 +24,11 @@ log = logging.getLogger("alliance.roster")
 DB_PATH = "db/roster_sync.sqlite"
 DEFAULTS = {
     "base_url": "https://api.mightpulse.com",
-    "alliance_path": "/v1/alliances/{kid}/{tag}?include=roster",
+    "alliance_path": "/v1/alliances/{kid}/{tag}?include=info,roster&wait=30",
     "api_key": "",
     "auth_header": "Authorization",
     "auth_prefix": "Bearer ",
-    "roster_path": "roster",
+    "roster_path": "members",
     "fields": {
         "fid": "fid",
         "name": "nick_name",
@@ -157,38 +156,60 @@ class AllianceRosterSync(commands.Cog):
                     raise RuntimeError(f"API HTTP {response.status}: {body[:250]}")
                 try:
                     payload = json.loads(body)
-                except json.JSONDecodeError:
-                    raise RuntimeError("API response was not valid JSON.")
-        rows = get_path(payload, str(self.setting("roster_path")))
-        if rows is None and isinstance(payload, list):
-            rows = payload
-        if isinstance(rows, dict):
-            # Some APIs wrap the roster in a data object.
-            rows = rows.get("items") or rows.get("members") or rows.get("data")
-        if not isinstance(rows, list):
-            raise RuntimeError("Roster path did not resolve to a list; snapshot was not changed.")
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError("API response was not valid JSON.") from exc
+
+        if not isinstance(payload, dict):
+            raise RuntimeError("API response was not an object; snapshot was not changed.")
+
+        alliance = payload.get("alliance")
+        members = payload.get("members")
+        if not isinstance(alliance, dict) or not isinstance(members, list):
+            raise RuntimeError("API response must contain alliance info and a members list; snapshot was not changed.")
+
+        # MightPulse can return info and roster independently from cache. Both
+        # sections must explicitly report fresh=true before we accept a snapshot.
+        def has_fresh_section(node, section):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    lowered = str(key).lower()
+                    if lowered == section and isinstance(value, dict) and value.get("fresh") is True:
+                        return True
+                    if lowered in (f"{section}_fresh", f"{section}fresh") and value is True:
+                        return True
+                    if has_fresh_section(value, section):
+                        return True
+            elif isinstance(node, list):
+                return any(has_fresh_section(value, section) for value in node)
+            return False
+
+        if not has_fresh_section(payload, "info") or not has_fresh_section(payload, "roster"):
+            raise RuntimeError("MightPulse info/roster data is not confirmed fresh; previous snapshot preserved.")
+
         fields = self.setting("fields")
         result = []
         seen = set()
-        for raw in rows:
+        for raw in members:
             if not isinstance(raw, dict):
                 continue
-            fid = int_or_none(get_path(raw, fields["fid"]))
+            # The alliance roster API identifies players by governor_id; older
+            # payloads may expose fid instead.
+            fid = int_or_none(raw.get("governor_id")) or int_or_none(raw.get("fid"))
             if not fid or fid in seen:
                 continue
             seen.add(fid)
             result.append({
                 "fid": fid,
-                "nickname": str(get_path(raw, fields["name"]) or f"Player {fid}")[:100],
-                "kid": int_or_none(get_path(raw, fields["kid"])),
-                "power": int_or_none(get_path(raw, fields["power"])),
-                "furnace_lv": int_or_none(get_path(raw, fields["level"])),
-                "avatar_url": get_path(raw, fields["avatar"]),
-                "alliance_rank": str(get_path(raw, fields["rank"]) or "")[:60],
-                "external_aid": str(payload.get("aid", "")) if isinstance(payload, dict) else "",
+                "nickname": str(raw.get(fields["name"]) or raw.get("nickname") or f"Player {fid}")[:100],
+                "kid": int_or_none(raw.get(fields["kid"])),
+                "power": int_or_none(raw.get(fields["power"])),
+                "furnace_lv": int_or_none(raw.get(fields["level"])),
+                "avatar_url": raw.get(fields["avatar"]),
+                "alliance_rank": str(raw.get(fields["rank"]) or "")[:60],
+                "external_aid": str(alliance.get("aid") or ""),
             })
-        if rows and not result:
-            raise RuntimeError("Roster returned entries but none had a usable FID; snapshot preserved.")
+        if members and not result:
+            raise RuntimeError("Roster returned entries but none had a usable governor_id/FID; snapshot preserved.")
         return result
 
     def _alliance_info(self, alliance_id):
@@ -327,13 +348,19 @@ class AllianceRosterSync(commands.Cog):
                             (msg.id,channel.id,(utcnow()+timedelta(hours=24)).isoformat()))
         self.db.commit()
 
-    @app_commands.command(name="roster_sync", description="Open Alliance Roster Sync controls")
-    async def roster_sync(self, interaction: discord.Interaction):
+    async def show_panel(self, interaction: discord.Interaction):
+        """Entry point used by the existing Alliance Management menu."""
         if not await self._admin(interaction):
-            await interaction.response.send_message("Only bot administrators can manage Roster Sync.", ephemeral=True)
+            await interaction.response.send_message(
+                "Only authorized administrators can manage Auto Alliance Scan.",
+                ephemeral=True,
+            )
             return
-        embed = self._panel_embed()
-        await interaction.response.send_message(embed=embed, view=RosterPanel(self), ephemeral=True)
+        await interaction.response.send_message(
+            embed=self._panel_embed(),
+            view=RosterPanel(self),
+            ephemeral=True,
+        )
 
     def _panel_embed(self):
         mode = self.setting("mode")
