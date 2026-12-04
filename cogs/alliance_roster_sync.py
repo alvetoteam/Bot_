@@ -177,7 +177,9 @@ class AllianceRosterSync(commands.Cog):
         if key:
             headers[header] = prefix + key
         timeout = aiohttp.ClientTimeout(total=75, connect=15, sock_read=65)
-        async with aiohttp.ClientSession(timeout=timeout) as session:            async with session.get(url, headers=headers) as response:                body = await response.text()
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, headers=headers) as response:
+                body = await response.text()
                 try:
                     payload = json.loads(body) if body else {}
                 except json.JSONDecodeError as exc:
