@@ -703,9 +703,9 @@ class RosterPanel(GlobalAdminView):
             await interaction.followup.send('✅ MightPulse API connection successful. Authentication is working.', ephemeral=True)
         except Exception as exc:
             await interaction.followup.send(f'❌ API connection failed: {str(exc)[:1000]}', ephemeral=True)
-    @discord.ui.button(label="Set Alliance Tag", style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.button(label="New Scan", style=discord.ButtonStyle.success, row=2)
     async def tag(self, interaction, button):
-        await interaction.response.send_modal(RosterTagModal(self.cog))
+        await interaction.response.send_modal(RosterKidModal(self.cog))
 
     @discord.ui.button(label="Set Report Channel", style=discord.ButtonStyle.secondary, row=3)
     async def channel(self, interaction, button):
@@ -797,13 +797,8 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
             ephemeral=True,
         )
 
-class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
-    kid = discord.ui.TextInput(label="Kingdom ID (KID)", max_length=8)
-    tag = discord.ui.TextInput(label="Alliance Tag (case-sensitive)", max_length=20)
-    alliance_name = discord.ui.TextInput(
-        label="Bot alliance name (if KID has multiple)",
-        required=False, max_length=100,
-    )
+class RosterKidModal(discord.ui.Modal, title="Start New Alliance Scan"):
+    kid = discord.ui.TextInput(label="Kingdom ID (KID)", placeholder="Enter kingdom number", max_length=8)
 
     def __init__(self, cog):
         super().__init__()
@@ -811,55 +806,107 @@ class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
 
     async def on_submit(self, interaction):
         kid = int_or_none(self.kid.value)
-        # MightPulse alliance abbreviations are case-sensitive.
-        tag = str(self.tag.value).strip()
-        requested_name = str(self.alliance_name.value or "").strip()
-        if kid is None or kid <= 0 or not tag:
-            await interaction.response.send_message("Enter a valid positive KID and alliance tag.", ephemeral=True)
+        if kid is None or kid <= 0:
+            await interaction.response.send_message("Enter a valid positive KID.", ephemeral=True)
             return
-        if interaction.guild is None or interaction.channel is None:
-            await interaction.response.send_message("Register alliances from a server channel, not a DM.", ephemeral=True)
-            return
-        with sqlite3.connect("db/alliance.sqlite", timeout=20) as conn:
-            matches = conn.execute(
-                "SELECT alliance_id,name FROM alliance_list WHERE kid=? ORDER BY name", (kid,)
-            ).fetchall()
-        if not matches:
-            await interaction.response.send_message(
-                f"No bot alliance is configured for KID `{kid}`. Add that alliance to the bot first.",
-                ephemeral=True,
-            )
-            return
-        if requested_name:
-            matches = [row for row in matches if str(row[1]).strip().casefold() == requested_name.casefold()]
-            if not matches:
-                await interaction.response.send_message(
-                    f"No alliance named **{discord.utils.escape_markdown(requested_name)}** is configured under KID `{kid}`.",
-                    ephemeral=True,
-                )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            alliances = await self.cog._kingdom_alliances(kid)
+            await interaction.followup.send(
+                f"Found {len(alliances)} alliances in KID {kid}. Choose the alliance to scan.",
+                view=ExternalAllianceSelectView(self.cog, interaction.user.id, alliances), ephemeral=True)
+        except Exception as exc:
+            await interaction.followup.send(f"Could not load kingdom alliances: {str(exc)[:1000]}", ephemeral=True)
+
+
+class ExternalAllianceSelectView(GlobalAdminView):
+    def __init__(self, cog, owner_id, alliances, page=0):
+        super().__init__(cog, owner_id)
+        self.cog, self.alliances, self.page = cog, alliances, page
+        start = page * 25
+        options = [
+            discord.SelectOption(label=(str(a["name"]) + " [" + str(a["tag"]) + "]")[:100],
+                                 value=str(i), description=("Power: " + format(a["power"], ","))[:100])
+            for i, a in enumerate(alliances[start:start+25], start=start)
+        ]
+        select = discord.ui.Select(placeholder=f"Choose alliance ({page+1}/{max(1,(len(alliances)+24)//25)})", options=options, row=0)
+        select.callback = self.choose
+        self.add_item(select)
+        if page > 0:
+            button = discord.ui.Button(label="Previous", row=1)
+            button.callback = self.previous
+            self.add_item(button)
+        if start + 25 < len(alliances):
+            button = discord.ui.Button(label="Next", row=1)
+            button.callback = self.next
+            self.add_item(button)
+
+    async def previous(self, interaction):
+        await interaction.response.edit_message(view=ExternalAllianceSelectView(self.cog, self.owner_id, self.alliances, self.page-1))
+
+    async def next(self, interaction):
+        await interaction.response.edit_message(view=ExternalAllianceSelectView(self.cog, self.owner_id, self.alliances, self.page+1))
+
+    async def choose(self, interaction):
+        select = next(x for x in self.children if isinstance(x, discord.ui.Select))
+        source = self.alliances[int(select.values[0])]
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            roster = await self.cog._api_roster(source["kid"], source["tag"])
+            with sqlite3.connect("db/alliance.sqlite", timeout=20) as conn:
+                targets = conn.execute("SELECT alliance_id,name,kid FROM alliance_list WHERE kid=? ORDER BY name", (source["kid"],)).fetchall()
+            if not targets:
+                await interaction.followup.send(f"Roster loaded ({len(roster)} members), but no destination bot alliances are configured for KID {source['kid']}.", ephemeral=True)
                 return
-        if len(matches) > 1:
-            names = ", ".join(str(row[1]) for row in matches[:10])
-            await interaction.response.send_message(
-                f"More than one bot alliance uses KID `{kid}`. Enter the exact bot alliance name in the optional name field.\nConfigured: {names}",
-                ephemeral=True,
-            )
+            await interaction.followup.send(
+                f"Selected {source['name']} [{source['tag']}] · {len(roster)} members found. Choose the destination alliance.",
+                view=TargetAllianceSelectView(self.cog, interaction.user.id, source, roster, targets), ephemeral=True)
+        except Exception as exc:
+            await interaction.followup.send(f"Alliance scan failed: {str(exc)[:1000]}", ephemeral=True)
+
+
+class TargetAllianceSelectView(GlobalAdminView):
+    def __init__(self, cog, owner_id, source, roster, targets):
+        super().__init__(cog, owner_id)
+        self.cog, self.source, self.roster = cog, source, roster
+        options = [discord.SelectOption(label=str(x[1])[:100], value=str(x[0]), description=f"KID {x[2]}")
+                   for x in targets[:25]]
+        select = discord.ui.Select(placeholder="Choose destination bot alliance", options=options, row=0)
+        select.callback = self.choose_target
+        self.add_item(select)
+        channel = discord.ui.ChannelSelect(placeholder="Choose report channel", channel_types=[discord.ChannelType.text],
+                                            min_values=1, max_values=1, row=1)
+        channel.callback = self.choose_channel
+        self.add_item(channel)
+        self.target_id = None
+
+    async def choose_target(self, interaction):
+        select = next(x for x in self.children if isinstance(x, discord.ui.Select))
+        self.target_id = int(select.values[0])
+        await interaction.response.send_message("Destination selected. Now choose the report channel.", ephemeral=True)
+
+    async def choose_channel(self, interaction):
+        if not self.target_id:
+            await interaction.response.send_message("Choose the destination bot alliance first.", ephemeral=True)
             return
-        aid, name = matches[0]
+        channel = next(x for x in self.children if isinstance(x, discord.ui.ChannelSelect)).values[0]
+        source, target_id = self.source, self.target_id
         self.cog.db.execute(
-            """INSERT INTO alliance_tags(alliance_id,tag,kid,log_channel_id)
-               VALUES(?,?,?,?) ON CONFLICT(alliance_id) DO UPDATE SET
-               tag=excluded.tag,kid=excluded.kid,
-               log_channel_id=COALESCE(alliance_tags.log_channel_id,excluded.log_channel_id)""",
-            (aid, tag, kid, interaction.channel_id),
-        )
+            "INSERT INTO alliance_tags(alliance_id,tag,kid,log_channel_id) VALUES(?,?,?,?) "
+            "ON CONFLICT(alliance_id) DO UPDATE SET tag=excluded.tag,kid=excluded.kid,log_channel_id=excluded.log_channel_id",
+            (target_id, source["tag"], source["kid"], channel.id))
+        now = utcnow().isoformat(timespec="seconds")
+        for player in self.roster:
+            self.cog.db.execute(
+                "INSERT INTO pending_imports(alliance_id,fid,nickname,kid,furnace_lv,power,discovered_at,status) "
+                "VALUES(?,?,?,?,?,?,?,'pending') ON CONFLICT(alliance_id,fid) DO UPDATE SET status='pending'",
+                (target_id, player["fid"], player["nickname"], player["kid"], player["furnace_lv"], player["power"], now))
         self.cog.db.commit()
         await interaction.response.send_message(
-            f"Registered **{name}** using KID `{kid}` and tag **{discord.utils.escape_markdown(tag)}**. "
-            "Choose the report channel for this alliance from the dropdown below.",
-            view=RosterChannelSelectView(self.cog, [{"alliance_id": aid, "tag": tag}], interaction.user.id),
-            ephemeral=True,
-        )
+            f"Saved {source['name']} [{source['tag']}] in KID {source['kid']}. "
+            f"{len(self.roster)} members are waiting in Review New Members. Destination: <#{target_id}>.",
+            ephemeral=True)
+
 
 class RosterModeSelectView(GlobalAdminView):
     """Per-alliance manual/automatic controls for saved roster scans."""
