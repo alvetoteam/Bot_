@@ -266,27 +266,32 @@ class AllianceRosterSync(commands.Cog):
                 (alliance_id,)).fetchone()
 
     async def _import_one(self, alliance_id: int, item: dict):
-        fid = item["fid"]
+        fid = int_or_none(item.get("fid"))
+        if not fid:
+            return "invalid-fid"
         ok, locked_kid = resolve_alliance_kid(alliance_id)
         if not ok:
             return "kingdom-check-unavailable"
         if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
             return "kingdom-mismatch"
-        # Use the exact current users table fields; never store external tag there.
+        now = utcnow().isoformat(timespec="seconds")
+        # Match the existing users table used by Player Sync. In particular,
+        # power_updated_at is not a column in this bot's users table.
         with sqlite3.connect("db/users.sqlite", timeout=30) as conn:
             exists = conn.execute("SELECT 1 FROM users WHERE fid=?", (fid,)).fetchone()
             if exists:
                 return "already-exists"
             conn.execute("""
                 INSERT INTO users (fid,nickname,furnace_lv,kid,stove_lv_content,alliance,
-                                   power,power_updated_at,avatar_url,api_synced_at)
-                VALUES (?,?,?,?,NULL,?,?,?, ?,?)
-            """, (fid, item["nickname"], item.get("furnace_lv") or 0, item.get("kid"),
-                  alliance_id, item.get("power"),
-                  utcnow().isoformat(timespec="seconds") if item.get("power") else None,
-                  item.get("avatar_url"), utcnow().isoformat(timespec="seconds")))
-        self.db.execute("UPDATE pending_imports SET status='imported' WHERE alliance_id=? AND fid=?",
-                        (alliance_id, fid))
+                                   power,avatar_url,api_synced_at)
+                VALUES (?,?,?,?,NULL,?,?,?,?)
+            """, (fid, str(item.get("nickname") or f"Player {fid}")[:100],
+                  int_or_none(item.get("furnace_lv")) or 0, int_or_none(item.get("kid")),
+                  alliance_id, int_or_none(item.get("power")), item.get("avatar_url"), now))
+        self.db.execute(
+            "UPDATE pending_imports SET status='imported' WHERE alliance_id=? AND fid=?",
+            (alliance_id, fid),
+        )
         self.db.commit()
         return "imported"
 
@@ -297,22 +302,38 @@ class AllianceRosterSync(commands.Cog):
         _, alliance_name, db_kid = info
         if db_kid is None:
             raise RuntimeError("This alliance has no KID configured in alliance_list.")
+        registered = self.db.execute(
+            "SELECT kid,tag FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
+        ).fetchone()
+        if not registered:
+            raise RuntimeError("This alliance is no longer registered for roster scanning.")
+        registered_kid = int_or_none(registered["kid"])
+        if registered_kid is not None and registered_kid != int(db_kid):
+            raise RuntimeError(
+                f"The registered KID ({registered_kid}) no longer matches the bot alliance KID "
+                f"({db_kid}). Update the roster registration before scanning."
+            )
+        # Use the saved tag; MightPulse treats alliance tags as case-sensitive.
+        tag = str(registered["tag"] or tag).strip()
+        if not tag:
+            raise RuntimeError("Alliance tag is empty.")
         roster = await self._api_roster(int(db_kid), tag)
-        # Guard against an unexpectedly empty roster response. Empty may be real,
-        # but require explicit retry before replacing a non-empty snapshot.
         old_rows = self.db.execute(
             "SELECT fid,nickname FROM roster_members WHERE alliance_id=?", (alliance_id,)
         ).fetchall()
         old = {int(r["fid"]): r["nickname"] for r in old_rows}
-        new = {int(r["fid"]): r for r in roster}
+        new = {int(p["fid"]): p for p in roster}
         state = self.db.execute(
-            "SELECT baseline_done,last_count FROM scan_state WHERE alliance_id=?", (alliance_id,)
+            "SELECT baseline_done FROM scan_state WHERE alliance_id=?", (alliance_id,)
         ).fetchone()
-        if old and not roster:
-            raise RuntimeError("API returned an empty roster while a previous snapshot exists; refusing destructive comparison.")
         first = not state or not state["baseline_done"]
-        added = [] if first else [new[f] for f in new.keys() - old.keys()]
-        departed = [] if first else [(fid, old[fid]) for fid in old.keys() - new.keys()]
+        if old and not roster:
+            raise RuntimeError(
+                "API returned an empty roster while a previous snapshot exists; "
+                "refusing to classify every member as departed."
+            )
+        added = [] if first else [new[f] for f in sorted(new.keys() - old.keys())]
+        departed = [] if first else [(fid, old[fid]) for fid in sorted(old.keys() - new.keys())]
         now = utcnow().isoformat(timespec="seconds")
         self.db.execute("BEGIN")
         try:
@@ -334,8 +355,9 @@ class AllianceRosterSync(commands.Cog):
                 self.db.execute("""
                 INSERT INTO pending_imports(alliance_id,fid,nickname,kid,furnace_lv,power,discovered_at,status)
                 VALUES(?,?,?,?,?,?,?,'pending')
-                ON CONFLICT(alliance_id,fid) DO UPDATE SET nickname=excluded.nickname,
-                kid=excluded.kid,furnace_lv=excluded.furnace_lv,power=excluded.power
+                ON CONFLICT(alliance_id,fid) DO UPDATE SET
+                nickname=excluded.nickname,kid=excluded.kid,
+                furnace_lv=excluded.furnace_lv,power=excluded.power
                 """, (alliance_id,p["fid"],p["nickname"],p["kid"],p["furnace_lv"],p["power"],now))
             self.db.commit()
         except Exception:
@@ -344,23 +366,35 @@ class AllianceRosterSync(commands.Cog):
         imported = skipped = 0
         if self.setting("auto_register"):
             for p in added:
-                outcome = await self._import_one(alliance_id,p)
+                try:
+                    outcome = await self._import_one(alliance_id, p)
+                except Exception:
+                    log.exception("Auto-register failed for player %s in alliance %s", p["fid"], alliance_id)
+                    outcome = "error"
                 imported += outcome == "imported"
                 skipped += outcome != "imported"
-        # Auto-remove deliberately remains fail-safe: never deletes from users.sqlite
-        # until the membership relationship is checked against all monitored rosters.
-        # Auto-remove is intentionally disabled until integrated with the bot's
-        # established transfer/removal workflow. Departures are report-only.
+        # Departures are report-only. Auto-remove remains disabled until it is
+        # connected to the bot's established transfer/removal workflow.
         return alliance_name, len(roster), len(old), added, departed, first, imported, skipped
 
-
-    async def _post_report(self, alliance_id, alliance_name, current, previous, added, departed, first):
+    async def _post_report(self, alliance_id, alliance_name, current, previous,
+                           added, departed, first, imported=0, skipped=0):
         row = self.db.execute(
             "SELECT log_channel_id FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
         ).fetchone()
         channel_id = int((row["log_channel_id"] if row else 0) or self.setting("log_channel_id") or 0)
         channel = self.bot.get_channel(channel_id) if channel_id else None
+        if channel is None and channel_id:
+            try:
+                channel = await self.bot.fetch_channel(channel_id)
+            except (discord.NotFound, discord.Forbidden):
+                log.warning("Roster report channel %s is unavailable.", channel_id)
+                return
+            except discord.HTTPException:
+                log.exception("Could not fetch roster report channel %s.", channel_id)
+                return
         if channel is None:
+            log.info("Roster scan completed for %s, but no report channel is configured.", alliance_name)
             return
         lines = [f"**Alliance Roster — {discord.utils.escape_markdown(alliance_name)}**"]
         if first:
@@ -370,22 +404,35 @@ class AllianceRosterSync(commands.Cog):
             lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in added[:70])
             lines.append("")
             lines.append(f"**DEPARTED MEMBERS ({len(departed):02}/{previous})**")
-            lines.extend(f"• {discord.utils.escape_markdown(name or str(fid))} (`{fid}`)" for fid,name in departed[:70])
+            lines.extend(f"• {discord.utils.escape_markdown(name or str(fid))} (`{fid}`)" for fid, name in departed[:70])
             lines.append("")
             lines.append(f"**CURRENT MEMBERS ({current}/{previous})**")
             if not added and not departed:
                 lines.append("No changes.")
+        if imported or skipped:
+            lines.extend(["", f"**Auto-register:** {imported} imported · {skipped} skipped"])
         chunks, buf = [], ""
         for line in lines:
-            if len(buf) + len(line) + 1 > 1850:
-                chunks.append(buf); buf = ""
+            if len(buf) + len(line) + 1 > 1850 and buf:
+                chunks.append(buf)
+                buf = ""
             buf += line + "\n"
-        if buf: chunks.append(buf)
+        if buf:
+            chunks.append(buf)
         for chunk in chunks:
-            msg = await channel.send(chunk)
-            self.db.execute("INSERT OR REPLACE INTO report_messages(message_id,channel_id,delete_at) VALUES(?,?,?)",
-                            (msg.id,channel.id,(utcnow()+timedelta(hours=24)).isoformat()))
-        self.db.commit()
+            try:
+                msg = await channel.send(chunk)
+                self.db.execute(
+                    "INSERT OR REPLACE INTO report_messages(message_id,channel_id,delete_at) VALUES(?,?,?)",
+                    (msg.id, channel.id, (utcnow() + timedelta(hours=24)).isoformat()),
+                )
+                self.db.commit()
+            except (discord.Forbidden, discord.NotFound):
+                log.warning("Bot cannot post the roster report to channel %s.", channel_id)
+                return
+            except discord.HTTPException:
+                log.exception("Failed to post roster report to channel %s.", channel_id)
+                return
 
     async def show_panel(self, interaction: discord.Interaction):
         """Entry point used by the existing Alliance Management menu."""
