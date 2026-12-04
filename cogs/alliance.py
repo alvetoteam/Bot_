@@ -148,7 +148,7 @@ class Alliance(commands.Cog):
                     alliance_ids, _ = PermissionManager.get_admin_alliance_ids(user_id, guild_id)
 
                     if not alliance_ids:
-                        embed = discord.Embed(
+                        embed = theme.create_embed(
                             title="Existing Alliances",
                             description="No alliances found for your permissions.",
                             color=theme.headerColor2
@@ -181,7 +181,7 @@ class Alliance(commands.Cog):
             if not alliance_list:
                 alliance_list = "No alliances found."
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title="Existing Alliances",
                 description=alliance_list,
                 color=theme.headerColor1
@@ -223,7 +223,7 @@ class Alliance(commands.Cog):
                     """, (user_id,))
                     conn.commit()
 
-                first_use_embed = discord.Embed(
+                first_use_embed = theme.create_embed(
                     title=f"{theme.newIcon} First Time Setup",
                     description=(
                         "This command has been used for the first time and no administrators were found.\n\n"
@@ -284,7 +284,7 @@ class Alliance(commands.Cog):
     async def show_alliance_operations(self, interaction: discord.Interaction):
         """Display the Alliance Operations menu (Add/Edit/Delete/View alliances)."""
         try:
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.allianceIcon} Alliance Operations",
                 description=(
                     f"Please select an operation:\n\n"
@@ -466,7 +466,7 @@ class Alliance(commands.Cog):
         admin_alliances, is_global = PermissionManager.get_admin_alliances(user_id, guild_id)
 
         if not admin_alliances:
-            no_alliance_embed = discord.Embed(
+            no_alliance_embed = theme.create_embed(
                 title=f"{theme.deniedIcon}No Alliances Found",
                 description="You don't have access to any alliances.",
                 color=theme.emColor2
@@ -487,7 +487,7 @@ class Alliance(commands.Cog):
             alliances = cursor.fetchall()
 
         if not alliances:
-            no_alliance_embed = discord.Embed(
+            no_alliance_embed = theme.create_embed(
                 title=f"{theme.deniedIcon}No Alliances Found",
                 description=(
                     "There are no alliances registered in the database.\n"
@@ -596,7 +596,7 @@ class Alliance(commands.Cog):
                     alliance_name = modal.name.value.strip()
                     await asyncio.to_thread(rename_alliance, alliance_id, alliance_name)
 
-                    result_embed = discord.Embed(
+                    result_embed = theme.create_embed(
                         title=f"{theme.verifiedIcon} Alliance Successfully Updated",
                         description="The alliance details have been updated as follows:",
                         color=theme.emColor3
@@ -611,7 +611,7 @@ class Alliance(commands.Cog):
                     await modal.interaction.response.edit_message(embed=result_embed, view=None)
 
                 except Exception as e:
-                    error_embed = discord.Embed(
+                    error_embed = theme.create_embed(
                         title="Error",
                         description=f"Error: {str(e)}",
                         color=theme.emColor2
@@ -619,7 +619,7 @@ class Alliance(commands.Cog):
                     await modal.interaction.response.send_message(embed=error_embed, ephemeral=True)
 
             except Exception as e:
-                error_embed = discord.Embed(
+                error_embed = theme.create_embed(
                     title=f"{theme.deniedIcon}Error",
                     description=f"An error occurred: {str(e)}",
                     color=theme.emColor2
@@ -630,7 +630,7 @@ class Alliance(commands.Cog):
                     await select_interaction.followup.send(embed=error_embed, ephemeral=True)
 
         view = PaginatedAllianceView(option_pages, select_callback)
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.shieldIcon} Alliance Edit Menu",
             description=(
                 f"**Instructions:**\n"
@@ -661,7 +661,7 @@ class Alliance(commands.Cog):
             admin_alliances, is_global = PermissionManager.get_admin_alliances(user_id, guild_id)
 
             if not admin_alliances:
-                no_alliance_embed = discord.Embed(
+                no_alliance_embed = theme.create_embed(
                     title=f"{theme.deniedIcon}No Alliances Found",
                     description="You don't have access to any alliances.",
                     color=theme.emColor2
@@ -673,7 +673,7 @@ class Alliance(commands.Cog):
             alliances = admin_alliances
 
             if not alliances:
-                no_alliance_embed = discord.Embed(
+                no_alliance_embed = theme.create_embed(
                     title=f"{theme.deniedIcon}No Alliances Found",
                     description="There are no alliances to delete.",
                     color=theme.emColor2
@@ -701,7 +701,7 @@ class Alliance(commands.Cog):
             
             option_pages = [all_options[i:i + items_per_page] for i in range(0, len(all_options), items_per_page)]
             
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.trashIcon} Delete Alliance",
                 description=(
                     f"**{theme.warnIcon} Warning: This action cannot be undone!**\n"
@@ -724,7 +724,7 @@ class Alliance(commands.Cog):
         except Exception as e:
             logger.error(f"Error in delete_alliance: {e}")
             print(f"Error in delete_alliance: {e}")
-            error_embed = discord.Embed(
+            error_embed = theme.create_embed(
                 title=f"{theme.deniedIcon}Error",
                 description="An error occurred while loading the delete menu.",
                 color=theme.emColor2
@@ -777,7 +777,7 @@ class Alliance(commands.Cog):
                 cursor.execute("SELECT COUNT(*) FROM alliance_logs WHERE alliance_id = ?", (alliance_id,))
                 alliance_logs_count = cursor.fetchone()[0]
 
-            confirm_embed = discord.Embed(
+            confirm_embed = theme.create_embed(
                 title=f"{theme.warnIcon} Confirm Alliance Deletion",
                 description=(
                     f"Are you sure you want to delete this alliance?\n\n"
@@ -846,7 +846,7 @@ class Alliance(commands.Cog):
 
                         conn.commit()
 
-                    cleanup_embed = discord.Embed(
+                    cleanup_embed = theme.create_embed(
                         title=f"{theme.verifiedIcon} Alliance Successfully Deleted",
                         description=(
                             f"Alliance **{alliance_name}** has been deleted.\n\n"
@@ -888,7 +888,7 @@ class Alliance(commands.Cog):
                                 logger.warning(f"Could not remove ID channel info message in {channel_id}: {e}")
 
                 except Exception as e:
-                    error_embed = discord.Embed(
+                    error_embed = theme.create_embed(
                         title=f"{theme.deniedIcon}Error",
                         description=f"An error occurred while deleting the alliance: {str(e)}",
                         color=theme.emColor2
@@ -916,7 +916,7 @@ class Alliance(commands.Cog):
                     await main_menu.show_alliance_hub(button_interaction, alliance_id)
                 else:
                     await button_interaction.response.edit_message(
-                        embed=discord.Embed(
+                        embed=theme.create_embed(
                             title=f"{theme.deniedIcon} Deletion Cancelled",
                             description="Alliance deletion has been cancelled.",
                             color=theme.emColor4,
@@ -936,7 +936,7 @@ class Alliance(commands.Cog):
         except Exception as e:
             logger.error(f"Error in alliance_delete_callback: {e}")
             print(f"Error in alliance_delete_callback: {e}")
-            error_embed = discord.Embed(
+            error_embed = theme.create_embed(
                 title=f"{theme.deniedIcon}Error",
                 description="An error occurred while processing the deletion.",
                 color=theme.emColor2
@@ -980,7 +980,7 @@ class PostCreateChannelPromptView(discord.ui.View):
         return is_admin
 
     def build_embed(self) -> discord.Embed:
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.verifiedIcon} Alliance Created: {self.alliance_name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -1145,7 +1145,7 @@ class EditNameModal(discord.ui.Modal):
         try:
             await asyncio.to_thread(rename_alliance, self.alliance_id, new_name)
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.verifiedIcon} Alliance Renamed",
                 description=(
                     f"{theme.allianceIcon} **Name:** {new_name}\n"
@@ -1289,7 +1289,7 @@ class PaginatedDeleteView(discord.ui.View):
         self.current_page = (self.current_page - 1) % len(self.pages)
         self.update_view()
         
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.trashIcon} Delete Alliance",
             description=(
                 f"**{theme.warnIcon} Warning: This action cannot be undone!**\n"
@@ -1311,7 +1311,7 @@ class PaginatedDeleteView(discord.ui.View):
         self.current_page = (self.current_page + 1) % len(self.pages)
         self.update_view()
 
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.trashIcon} Delete Alliance",
             description=(
                 f"**{theme.warnIcon} Warning: This action cannot be undone!**\n"
