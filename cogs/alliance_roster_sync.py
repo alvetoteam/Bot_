@@ -973,12 +973,7 @@ class TargetAllianceSelectView(GlobalAdminView):
             await interaction.response.send_message("Choose the destination bot alliance first.", ephemeral=True)
             return
         channel = next(x for x in self.children if isinstance(x, discord.ui.ChannelSelect)).values[0]
-        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-            await interaction.response.send_message(
-                "This channel type cannot receive roster reports. Choose a text, announcement, or thread channel.",
-                ephemeral=True,
-            )
-            return
+        
         source, target_id = self.source, self.target_id
         self.cog.db.execute(
             "INSERT INTO alliance_tags(alliance_id,tag,kid,log_channel_id) VALUES(?,?,?,?) "
@@ -1094,12 +1089,7 @@ class RosterChannelSelectView(GlobalAdminView):
     async def select_channel(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
         channel = select.values[0]
-        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-            await interaction.response.send_message(
-                "This channel type cannot receive roster reports. Choose a text, announcement, or thread channel.",
-                ephemeral=True,
-            )
-            return
+        
         self.cog.db.execute(
             "UPDATE alliance_tags SET log_channel_id=? WHERE alliance_id=?",
             (channel.id, self.selected_alliance_id),
