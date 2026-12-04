@@ -304,6 +304,28 @@ def cap_theme_options(theme_rows, pinned_names):
         return theme_rows
     return sorted(theme_rows, key=lambda row: row[0] not in pinned_names)[:25]
 
+def safe_theme_button_emoji_from_value(value: str):
+    """Validate a raw theme emoji value before using it in a Discord component."""
+    value = str(value or "").strip()
+    custom_match = re.fullmatch(r'<(a?):(\w+):(\d+)>', value)
+    if custom_match:
+        emoji_id = int(custom_match.group(3))
+        if emoji_id in theme._accessible_emoji_ids:
+            return discord.PartialEmoji(
+                name=custom_match.group(2),
+                id=emoji_id,
+                animated=bool(custom_match.group(1))
+            )
+        return DEFAULT_EMOJI
+    if value and (
+        any(ord(char) >= 0x1F000 for char in value)
+        or "\ufe0f" in value
+        or value in {"➕", "➖", "➗", "➰", "➿"}
+    ):
+        return value
+    return DEFAULT_EMOJI
+
+
 def safe_theme_button_emoji(icon_name: str):
     """Return a Discord-safe emoji for a theme button, falling back to the built-in icon.
 
@@ -385,7 +407,7 @@ class GlobalAdminView(MenuView):
         return await require_global_admin(interaction, self.denial_text) and await super().interaction_check(interaction)
 
     def _add_button(self, label, emoji, style, row, callback, disabled=False):
-        button = discord.ui.Button(label=label, emoji=f"{emoji}", style=style, row=row, disabled=disabled)
+        button = discord.ui.Button(label=label, emoji=safe_theme_button_emoji_from_value(emoji), style=style, row=row, disabled=disabled)
         button.callback = callback
         self.add_item(button)
 
@@ -1682,7 +1704,7 @@ class CreateThemeView(discord.ui.View):
         create_button = discord.ui.Button(
             label="Create New Theme",
             style=discord.ButtonStyle.primary,
-            emoji=theme.addIcon
+            emoji=safe_theme_button_emoji("addIcon")
         )
         create_button.callback = self.create_callback
         self.add_item(create_button)
@@ -1985,16 +2007,16 @@ class PaginationView(discord.ui.View):
     def update_buttons(self):
         self.clear_items()
 
-        prev_button = discord.ui.Button(label="", style=discord.ButtonStyle.secondary, custom_id="prev", emoji=theme.importIcon, row=0)
+        prev_button = discord.ui.Button(label="", style=discord.ButtonStyle.secondary, custom_id="prev", emoji=safe_theme_button_emoji("importIcon"), row=0)
         prev_button.callback = self.prev_callback
         prev_button.disabled = self.current_page == 0
         self.add_item(prev_button)
 
-        page_button = discord.ui.Button(label=f"{self.current_page + 1} of {len(self.pages)}", style=discord.ButtonStyle.secondary, custom_id="pages", emoji=theme.listIcon, row=0)
+        page_button = discord.ui.Button(label=f"{self.current_page + 1} of {len(self.pages)}", style=discord.ButtonStyle.secondary, custom_id="pages", emoji=safe_theme_button_emoji("listIcon"), row=0)
         page_button.callback = self.page_callback
         self.add_item(page_button)
 
-        next_button = discord.ui.Button(label="", style=discord.ButtonStyle.secondary, custom_id="next", emoji=theme.exportIcon, row=0)
+        next_button = discord.ui.Button(label="", style=discord.ButtonStyle.secondary, custom_id="next", emoji=safe_theme_button_emoji("exportIcon"), row=0)
         next_button.callback = self.next_callback
         next_button.disabled = self.current_page == len(self.pages) - 1
         self.add_item(next_button)
@@ -2011,35 +2033,21 @@ class PaginationView(discord.ui.View):
                 for emoji_name in page_emojis:
                     emoji_value = str(icons.get(emoji_name, ""))
 
+                    # Do not send arbitrary theme Unicode symbols as component emojis.
+                    # Discord rejects decorative symbols such as ✦ and ✚ in emoji.name.
+                    # The editor can still display the stored value in the embed itself.
                     display_emoji = None
-                    emoji_pattern = r'<(a)?:([\w]+):(\d+)>'
-                    emoji_match = re.search(emoji_pattern, emoji_value)
-
+                    emoji_match = re.fullmatch(r'<(a?):(\w+):(\d+)>', emoji_value)
                     if emoji_match:
-                        # Custom emoji - create PartialEmoji for select option
                         animated = emoji_match.group(1) == 'a'
                         name = emoji_match.group(2)
                         emoji_id = int(emoji_match.group(3))
-                        display_emoji = discord.PartialEmoji(name=name, id=emoji_id, animated=animated)
+                        if emoji_id in theme._accessible_emoji_ids:
+                            display_emoji = discord.PartialEmoji(name=name, id=emoji_id, animated=animated)
 
-                    if not display_emoji and emoji_value:
-                        # Try unicode emoji
-                        for char in emoji_value[:5]:
-                            try:
-                                cat = unicodedata.category(char)
-                                if (cat in ['So', 'Sm'] or ord(char) > 0x1F000) and char not in [',', '.', '•', '━', '-', '=', '#']:
-                                    display_emoji = char
-                                    break
-                            except (ValueError, TypeError):
-                                continue
-
-                    try:
-                        if display_emoji:
-                            select_options.append(discord.SelectOption(label=emoji_name, value=emoji_name, emoji=display_emoji))
-                        else:
-                            select_options.append(discord.SelectOption(label=emoji_name, value=emoji_name))
-                    except (ValueError, TypeError):
-                        # If emoji fails (e.g., inaccessible custom emoji), add without emoji
+                    if display_emoji:
+                        select_options.append(discord.SelectOption(label=emoji_name, value=emoji_name, emoji=display_emoji))
+                    else:
                         select_options.append(discord.SelectOption(label=emoji_name, value=emoji_name))
 
                 emoji_select = discord.ui.Select(
@@ -2067,7 +2075,7 @@ class PaginationView(discord.ui.View):
             # Activate button (disabled if already active)
             activate_btn = discord.ui.Button(
                 label="Activate" if not is_active else "Active",
-                emoji=theme.verifiedIcon,
+                emoji=safe_theme_button_emoji("verifiedIcon"),
                 style=discord.ButtonStyle.success if not is_active else discord.ButtonStyle.secondary,
                 custom_id="activate_theme",
                 disabled=is_active,
@@ -2079,7 +2087,7 @@ class PaginationView(discord.ui.View):
             # Export button
             export_btn = discord.ui.Button(
                 label="Export",
-                emoji=theme.exportIcon,
+                emoji=safe_theme_button_emoji("exportIcon"),
                 style=discord.ButtonStyle.primary,
                 custom_id="export_theme",
                 row=2
@@ -2091,7 +2099,7 @@ class PaginationView(discord.ui.View):
             can_delete = self.themename != "default" and not is_active
             delete_btn = discord.ui.Button(
                 label="Delete",
-                emoji=theme.trashIcon,
+                emoji=safe_theme_button_emoji("trashIcon"),
                 style=discord.ButtonStyle.danger if can_delete else discord.ButtonStyle.secondary,
                 custom_id="delete_theme",
                 disabled=not can_delete,
@@ -2103,7 +2111,7 @@ class PaginationView(discord.ui.View):
             # Back button
             back_btn = discord.ui.Button(
                 label="Back",
-                emoji=f"{theme.backIcon}",
+                emoji=safe_theme_button_emoji("backIcon"),
                 style=discord.ButtonStyle.secondary,
                 custom_id="back_to_menu",
                 row=2
@@ -2280,13 +2288,13 @@ class PaginationView(discord.ui.View):
 
         confirm_btn = discord.ui.Button(
             label="Delete",
-            emoji=theme.trashIcon,
+            emoji=safe_theme_button_emoji("trashIcon"),
             style=discord.ButtonStyle.danger
         )
 
         cancel_btn = discord.ui.Button(
             label="Cancel",
-            emoji=f"{theme.backIcon}",
+            emoji=safe_theme_button_emoji("backIcon"),
             style=discord.ButtonStyle.secondary
         )
 
