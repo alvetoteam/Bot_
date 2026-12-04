@@ -667,7 +667,7 @@ class AllianceRosterSync(commands.Cog):
                 "**New Scan** — Enter a KID, find its alliances, then save an alliance for roster tracking.\n"
                 "**Set Report Channel** — Assign or change the report channel for each saved alliance.\n"
                 "**Review New Members** — Review discovered players; import new records or keep them out of Users.\n"
-                "**Main Menu** — Return to the bot's main menu."
+                "**Back** — Return to the Alliance Menu."
             ),
             inline=False,
         )
@@ -867,6 +867,17 @@ class RosterSetupPanel(GlobalAdminView):
     @discord.ui.button(label="Set API", style=discord.ButtonStyle.danger, row=0)
     async def set_api(self, interaction, button):
         await interaction.response.send_modal(RosterApiModal(self.cog))
+
+    @discord.ui.button(label="Main Menu", style=discord.ButtonStyle.secondary, row=1)
+    async def main_menu(self, interaction, button):
+        main_menu_cog = self.cog.bot.get_cog("MainMenu")
+        if main_menu_cog is None:
+            await interaction.response.send_message(
+                "Main Menu is currently unavailable. Please reopen the bot menu.",
+                ephemeral=True,
+            )
+            return
+        await main_menu_cog.show_main_menu(interaction)
 
     @discord.ui.button(label="Test API Connection", style=discord.ButtonStyle.danger, row=0)
     async def test_api(self, interaction, button):
