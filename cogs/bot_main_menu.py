@@ -137,7 +137,7 @@ class MainMenu(commands.Cog):
 
     def build_main_menu_embed(self) -> discord.Embed:
         """Single source of truth for the top-level Settings Menu embed."""
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.settingsIcon} Settings Menu",
             description=(
                 f"Welcome to the bot settings. Select a category to get started:\n\n"
@@ -301,7 +301,7 @@ class MainMenu(commands.Cog):
                     f"Use **Add Alliance** to create one."
                 )
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.allianceIcon} Alliances",
                 description=description,
                 color=theme.headerColor1,
@@ -381,7 +381,7 @@ class MainMenu(commands.Cog):
                 (aid, name, counts.get(str(aid), 0)) for aid, name in accessible
             ]
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.allianceIcon} {alliance_name}",
                 description=(
                     f"{theme.membersIcon} {stats_line}\n"
@@ -473,7 +473,7 @@ class MainMenu(commands.Cog):
         try:
             _, is_global = PermissionManager.is_admin(interaction.user.id)
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.robotIcon} Maintenance",
                 description=(
                     f"Bot maintenance and support options:\n\n"
@@ -1179,7 +1179,7 @@ class SelfRegistrationView(discord.ui.View):
             else f"{theme.deniedIcon} **Reply to Invalid Posts:** `disabled`"
         )
 
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.userIcon} Self-Registration",
             description=(
                 f"Configure how players join their alliance through the bot.\n\n"
@@ -1391,7 +1391,7 @@ class AdminManagerView(discord.ui.View):
         for a in self.admins:
             counts[a['tier']] = counts.get(a['tier'], 0) + 1
 
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.lockIcon} Permissions",
             description=(
                 f"Permissions system allows you to configure access levels for admins. "
@@ -1677,7 +1677,7 @@ class AuditLogView(discord.ui.View):
             offset=self.page * self.PAGE_SIZE, limit=self.PAGE_SIZE,
         )
         self.total = total
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.infoIcon} Permission Audit Log",
             color=theme.headerColor1,
         )
@@ -1816,7 +1816,7 @@ class AdminContextView(discord.ui.View):
     def build_embed(self) -> discord.Embed:
         tier = self.target_tier
         icon = _tier_icon(tier)
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{icon} {self.target_name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -1986,7 +1986,7 @@ class AdminContextView(discord.ui.View):
             on_confirm=lambda i: self._do_remove(i),
             on_cancel=lambda i: self._refresh_self(i),
         )
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.warnIcon} Confirm Remove",
             description=(
                 f"Remove **{self.target_name}** (`{self.target_id}`) — currently "
@@ -2083,7 +2083,7 @@ class AddAdminView(discord.ui.View):
         self._build()
 
     def build_embed(self) -> discord.Embed:
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.addIcon} Add Admin: {self.target_name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -2220,7 +2220,7 @@ class TransferOwnerView(discord.ui.View):
                 f"the recipient becomes the Owner.\n"
                 f"{theme.lowerDivider}"
             )
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.crownIcon} Transfer Bot Owner",
             description=description,
             color=theme.emColor2,
@@ -2260,7 +2260,7 @@ class TransferOwnerView(discord.ui.View):
             on_confirm=lambda i: self._do_transfer(i, target_id),
             on_cancel=lambda i: self._refresh_self(i),
         )
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.warnIcon} Confirm Transfer",
             description=(
                 f"Transfer Bot Owner to **{target_name}** (`{target_id}`)?\n\n"
@@ -2331,7 +2331,7 @@ class RoleManagerView(discord.ui.View):
         for g in self.grants:
             counts[g['tier']] = counts.get(g['tier'], 0) + 1
 
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.membersIcon} Role Grants",
             description=(
                 f"Grant an admin tier to a Discord role so every member holding "
@@ -2509,7 +2509,7 @@ class AddRoleView(discord.ui.View):
         self._build()
 
     def build_embed(self) -> discord.Embed:
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.addIcon} Add Role Grant: {self.role.name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -2634,7 +2634,7 @@ class RoleContextView(discord.ui.View):
     def build_embed(self) -> discord.Embed:
         tier = self.target_tier
         icon = _tier_icon(tier)
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{icon} {self.role_name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -2754,7 +2754,7 @@ class RoleContextView(discord.ui.View):
             on_confirm=lambda i: self._do_remove(i),
             on_cancel=lambda i: self._refresh_self(i),
         )
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.warnIcon} Confirm Remove",
             description=(
                 f"Remove the grant on **{self.role_name}** — currently "
