@@ -482,7 +482,7 @@ class AllianceRosterSync(commands.Cog):
 
     async def run_scan(self, interaction, alliance_id=None):
         if self._scan_lock.locked():
-            await interaction.followup.send("A roster scan is already running.", ephemeral=True)
+            await interaction.followup.send("A roster scan is already running. Please try again shortly.", ephemeral=True)
             return
         async with self._scan_lock:
             if alliance_id is None:
@@ -490,36 +490,51 @@ class AllianceRosterSync(commands.Cog):
             else:
                 rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE alliance_id=?", (alliance_id,)).fetchall()
             if not rows:
-                await interaction.followup.send("No alliance tags configured. Use the Tag button first.", ephemeral=True)
+                await interaction.followup.send("No alliance tags configured. Use the Set Alliance Tag button first.", ephemeral=True)
                 return
-            results = []
+            successful = 0
+            failures = []
             for row in rows:
+                aid = row["alliance_id"]
                 try:
-                    result = await self._scan_alliance(row["alliance_id"], row["tag"])
-                    results.append(result)
-                    await self._post_report(row["alliance_id"], *result[:5], result[5])
+                    result = await self._scan_alliance(aid, row["tag"])
+                    successful += 1
+                    try:
+                        await self._post_report(aid, *result[:5], result[5], result[6], result[7])
+                    except Exception:
+                        # Report delivery must not turn a successful data scan into a failed scan.
+                        log.exception("Roster data saved, but report delivery failed for alliance %s.", aid)
                 except Exception as exc:
-                    log.exception("Roster scan failed for alliance %s", row["alliance_id"])
-                    results.append((f"Alliance {row['alliance_id']}",0,0,[],[],False,0,0))
-                    await interaction.followup.send(f"⚠️ Alliance {row['alliance_id']} scan failed: {str(exc)[:300]}", ephemeral=True)
-            await interaction.followup.send(f"Roster scan finished. Successful scans: {sum(1 for r in results if r[1] or r[5])}/{len(rows)}.", ephemeral=True)
+                    log.exception("Roster scan failed for alliance %s", aid)
+                    failures.append(f"Alliance {aid}: {str(exc)[:220]}")
+            summary = f"Roster scan finished. Successful scans: **{successful}/{len(rows)}**."
+            if failures:
+                summary += "\n" + "\n".join(f"⚠️ {failure}" for failure in failures[:8])
+            await interaction.followup.send(summary[:1900], ephemeral=True)
 
     @tasks.loop(minutes=5)
     async def auto_loop(self):
-        await self.bot.wait_until_ready()
-        if self.setting("mode") != "automatic":
+        if self.setting("mode") != "automatic" or self._scan_lock.locked():
             return
         interval = max(1, min(720, int(self.setting("interval_hours") or 24)))
-        due = self.db.execute("SELECT alliance_id,tag FROM alliance_tags").fetchall()
-        for row in due:
-            state = self.db.execute("SELECT last_success FROM scan_state WHERE alliance_id=?", (row["alliance_id"],)).fetchone()
-            last = datetime.fromisoformat(state["last_success"]) if state and state["last_success"] else None
-            if last is None or utcnow() - last >= timedelta(hours=interval):
+        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags ORDER BY alliance_id").fetchall()
+        async with self._scan_lock:
+            for row in rows:
+                aid = row["alliance_id"]
+                state = self.db.execute("SELECT last_success FROM scan_state WHERE alliance_id=?", (aid,)).fetchone()
                 try:
-                    result = await self._scan_alliance(row["alliance_id"],row["tag"])
-                    await self._post_report(row["alliance_id"], *result[:5],result[5])
+                    last = datetime.fromisoformat(state["last_success"]) if state and state["last_success"] else None
+                    if last is not None and last.tzinfo is None:
+                        last = last.replace(tzinfo=timezone.utc)
+                    if last is not None and utcnow() - last < timedelta(hours=interval):
+                        continue
+                    result = await self._scan_alliance(aid, row["tag"])
+                    try:
+                        await self._post_report(aid, *result[:5], result[5], result[6], result[7])
+                    except Exception:
+                        log.exception("Automatic roster report delivery failed for alliance %s.", aid)
                 except Exception:
-                    log.exception("Automatic roster scan failed for alliance %s", row["alliance_id"])
+                    log.exception("Automatic roster scan failed for alliance %s", aid)
 
     @auto_loop.before_loop
     async def before_auto_loop(self):
