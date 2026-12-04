@@ -137,7 +137,7 @@ class MainMenu(commands.Cog):
 
     def build_main_menu_embed(self) -> discord.Embed:
         """Single source of truth for the top-level Settings Menu embed."""
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.settingsIcon} Settings Menu",
             description=(
                 f"Welcome to the bot settings. Select a category to get started:\n\n"
@@ -163,7 +163,7 @@ class MainMenu(commands.Cog):
                 f"└ Updates, backups, and support\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
 
     async def show_main_menu(self, interaction: discord.Interaction):
@@ -301,10 +301,10 @@ class MainMenu(commands.Cog):
                     f"Use **Add Alliance** to create one."
                 )
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.allianceIcon} Alliances",
                 description=description,
-                color=theme.emColor1,
+                color=theme.headerColor1,
             )
 
             view = AllianceManagementEntryView(self, alliances_with_counts, tier)
@@ -381,7 +381,7 @@ class MainMenu(commands.Cog):
                 (aid, name, counts.get(str(aid), 0)) for aid, name in accessible
             ]
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.allianceIcon} {alliance_name}",
                 description=(
                     f"{theme.membersIcon} {stats_line}\n"
@@ -410,7 +410,7 @@ class MainMenu(commands.Cog):
                     f"└ Permanently remove this alliance and all related data\n"
                     f"{theme.lowerDivider}"
                 ),
-                color=theme.emColor1,
+                color=theme.headerColor1,
             )
 
             view = AllianceHubView(
@@ -473,7 +473,7 @@ class MainMenu(commands.Cog):
         try:
             _, is_global = PermissionManager.is_admin(interaction.user.id)
 
-            embed = discord.Embed(
+            embed = theme.create_embed(
                 title=f"{theme.robotIcon} Maintenance",
                 description=(
                     f"Bot maintenance and support options:\n\n"
@@ -497,7 +497,7 @@ class MainMenu(commands.Cog):
                     f"└ See every server the bot is in and make it leave one (Bot Owner only)\n"
                     f"{theme.lowerDivider}"
                 ),
-                color=theme.emColor1
+                color=theme.headerColor2
             )
 
             view = MaintenanceView(self, is_global, PermissionManager.is_owner(interaction.user.id))
@@ -736,6 +736,7 @@ class AllianceManagementEntryView(discord.ui.View):
             "alliance_entry_registration": is_global_or_above,
             "alliance_entry_member_states": is_global_or_above,
             "alliance_entry_player_sync": is_global_or_above,
+            "alliance_entry_roster_sync": is_global_or_above,
         }
         for child in self.children:
             if isinstance(child, discord.ui.Button):
@@ -882,6 +883,20 @@ class AllianceManagementEntryView(discord.ui.View):
             interaction, self.cog.bot, "AllianceApiSync",
             "show_player_sync",
             missing_label="Player Sync",
+        )
+
+    @discord.ui.button(
+        label="Auto Alliance Scan",
+        emoji=theme.retryIcon,
+        style=discord.ButtonStyle.primary,
+        custom_id="alliance_entry_roster_sync",
+        row=4,
+    )
+    async def roster_sync(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _route_to_cog(
+            interaction, self.cog.bot, "AllianceRosterSync",
+            "show_panel",
+            missing_label="Auto Alliance Scan",
         )
 
     @discord.ui.button(
@@ -1164,7 +1179,7 @@ class SelfRegistrationView(discord.ui.View):
             else f"{theme.deniedIcon} **Reply to Invalid Posts:** `disabled`"
         )
 
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.userIcon} Self-Registration",
             description=(
                 f"Configure how players join their alliance through the bot.\n\n"
@@ -1189,7 +1204,7 @@ class SelfRegistrationView(discord.ui.View):
                 f"_Per-alliance ID channels are configured in_ "
                 f"**Alliances → _alliance_ → Channel Setup**."
             ),
-            color=theme.emColor1,
+            color=theme.headerColor2,
         )
 
     def _add_toggle(self, label_prefix: str, emoji, enabled: bool, callback, row: int):
@@ -1376,7 +1391,7 @@ class AdminManagerView(discord.ui.View):
         for a in self.admins:
             counts[a['tier']] = counts.get(a['tier'], 0) + 1
 
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.lockIcon} Permissions",
             description=(
                 f"Permissions system allows you to configure access levels for admins. "
@@ -1405,7 +1420,7 @@ class AdminManagerView(discord.ui.View):
                 f"{counts[TIER_ALLIANCE]} Alliance\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor2,
         )
         if self.admins:
             total_pages = self._total_pages()
@@ -1662,9 +1677,9 @@ class AuditLogView(discord.ui.View):
             offset=self.page * self.PAGE_SIZE, limit=self.PAGE_SIZE,
         )
         self.total = total
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.infoIcon} Permission Audit Log",
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         if not rows:
             embed.description = "*No permission changes have been logged yet.*"
@@ -1801,7 +1816,7 @@ class AdminContextView(discord.ui.View):
     def build_embed(self) -> discord.Embed:
         tier = self.target_tier
         icon = _tier_icon(tier)
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{icon} {self.target_name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -1809,7 +1824,7 @@ class AdminContextView(discord.ui.View):
                 f"**ID:** `{self.target_id}`\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         embed.add_field(
             name="Scope",
@@ -1971,7 +1986,7 @@ class AdminContextView(discord.ui.View):
             on_confirm=lambda i: self._do_remove(i),
             on_cancel=lambda i: self._refresh_self(i),
         )
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.warnIcon} Confirm Remove",
             description=(
                 f"Remove **{self.target_name}** (`{self.target_id}`) — currently "
@@ -2068,7 +2083,7 @@ class AddAdminView(discord.ui.View):
         self._build()
 
     def build_embed(self) -> discord.Embed:
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.addIcon} Add Admin: {self.target_name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -2077,7 +2092,7 @@ class AddAdminView(discord.ui.View):
                 f"{theme.lowerDivider}\n"
                 f"{_tier_blurb(self.staged_tier, alliance_count=len(self.staged_alliance_ids))}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         if PermissionManager.get_owner_id() is None and not PermissionManager.list_admins():
             embed.set_footer(text=f"No admins yet, so {self.target_name} will become the Bot Owner automatically.")
@@ -2205,7 +2220,7 @@ class TransferOwnerView(discord.ui.View):
                 f"the recipient becomes the Owner.\n"
                 f"{theme.lowerDivider}"
             )
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.crownIcon} Transfer Bot Owner",
             description=description,
             color=theme.emColor2,
@@ -2245,7 +2260,7 @@ class TransferOwnerView(discord.ui.View):
             on_confirm=lambda i: self._do_transfer(i, target_id),
             on_cancel=lambda i: self._refresh_self(i),
         )
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.warnIcon} Confirm Transfer",
             description=(
                 f"Transfer Bot Owner to **{target_name}** (`{target_id}`)?\n\n"
@@ -2316,7 +2331,7 @@ class RoleManagerView(discord.ui.View):
         for g in self.grants:
             counts[g['tier']] = counts.get(g['tier'], 0) + 1
 
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.membersIcon} Role Grants",
             description=(
                 f"Grant an admin tier to a Discord role so every member holding "
@@ -2328,7 +2343,7 @@ class RoleManagerView(discord.ui.View):
                 f"{counts[TIER_ALLIANCE]} Alliance\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         if self.grants:
             total_pages = self._total_pages()
@@ -2494,7 +2509,7 @@ class AddRoleView(discord.ui.View):
         self._build()
 
     def build_embed(self) -> discord.Embed:
-        return discord.Embed(
+        return theme.create_embed(
             title=f"{theme.addIcon} Add Role Grant: {self.role.name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -2504,7 +2519,7 @@ class AddRoleView(discord.ui.View):
                 f"{_tier_blurb(self.staged_tier, alliance_count=len(self.staged_alliance_ids))}\n\n"
                 f"_Every member holding this role inherits the tier below._"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
 
     def _build(self):
@@ -2619,7 +2634,7 @@ class RoleContextView(discord.ui.View):
     def build_embed(self) -> discord.Embed:
         tier = self.target_tier
         icon = _tier_icon(tier)
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{icon} {self.role_name}",
             description=(
                 f"{theme.upperDivider}\n"
@@ -2627,7 +2642,7 @@ class RoleContextView(discord.ui.View):
                 f"**Role:** <@&{self.role_id}> (`{self.role_id}`)\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         embed.add_field(
             name="Scope",
@@ -2739,7 +2754,7 @@ class RoleContextView(discord.ui.View):
             on_confirm=lambda i: self._do_remove(i),
             on_cancel=lambda i: self._refresh_self(i),
         )
-        embed = discord.Embed(
+        embed = theme.create_embed(
             title=f"{theme.warnIcon} Confirm Remove",
             description=(
                 f"Remove the grant on **{self.role_name}** — currently "
@@ -2918,50 +2933,6 @@ class MaintenanceView(discord.ui.View):
         except Exception as e:
             logger.error(f"Error loading Bot Presence: {e}")
             print(f"Error loading Bot Presence: {e}")
-
-    @discord.ui.button(
-        label="Request Support",
-        emoji=theme.supportIcon,
-        style=discord.ButtonStyle.primary,
-        custom_id="request_support",
-        row=1
-    )
-    async def support_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        try:
-            support_cog = self.cog.bot.get_cog("SupportOperations")
-            if support_cog:
-                # Skip the intermediate Support Operations submenu — show the
-                # support info directly. Gather Logs lives under Bot Health now.
-                await support_cog.show_support_info(interaction)
-            else:
-                await interaction.response.send_message(
-                    f"{theme.deniedIcon} Support Operations module not found.",
-                    ephemeral=True
-                )
-        except Exception as e:
-            logger.error(f"Error loading Support menu: {e}")
-            print(f"Error loading Support menu: {e}")
-
-    @discord.ui.button(
-        label="About Project",
-        emoji=theme.infoIcon,
-        style=discord.ButtonStyle.secondary,
-        custom_id="about_project",
-        row=1
-    )
-    async def about_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        try:
-            support_cog = self.cog.bot.get_cog("SupportOperations")
-            if support_cog:
-                await support_cog.show_about_menu(interaction)
-            else:
-                await interaction.response.send_message(
-                    f"{theme.deniedIcon} Support Operations module not found.",
-                    ephemeral=True
-                )
-        except Exception as e:
-            logger.error(f"Error loading About menu: {e}")
-            print(f"Error loading About menu: {e}")
 
     @discord.ui.button(
         label="External OCR Service",
