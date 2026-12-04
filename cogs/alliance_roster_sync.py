@@ -265,6 +265,49 @@ class AllianceRosterSync(commands.Cog):
             raise RuntimeError("Roster returned entries but none had a usable governor ID/FID; snapshot preserved.")
         return result
 
+    async def _api_get_json(self, path):
+        base = str(self.setting('base_url') or '').strip().rstrip('/')
+        key = str(self.setting('api_key') or '').strip()
+        if not base or not key:
+            raise RuntimeError('Set the MightPulse API URL and API key first.')
+        headers = {'Accept': 'application/json'}
+        headers[str(self.setting('auth_header') or 'Authorization')] = str(self.setting('auth_prefix') or '') + key
+        timeout = aiohttp.ClientTimeout(total=30, connect=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(base + '/' + path.lstrip('/'), headers=headers) as response:
+                body = await response.text()
+                try:
+                    payload = json.loads(body) if body else {}
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError('MightPulse returned invalid JSON.') from exc
+                if response.status != 200:
+                    detail = payload.get('error') or payload.get('message') or body[:200] if isinstance(payload, dict) else body[:200]
+                    raise RuntimeError(f'MightPulse HTTP {response.status}: {detail}')
+                if not isinstance(payload, dict) or payload.get('ok') is False:
+                    raise RuntimeError('MightPulse rejected the request.')
+                return payload
+
+    async def test_api_connection(self):
+        return await self._api_get_json('/v1/usage')
+
+    async def _kingdom_alliances(self, kid):
+        payload = await self._api_get_json(f'/v1/kingdoms/{int(kid)}/ranks?board=alliance_power&limit=100')
+        rows = payload.get('rows') or get_path(payload, 'boards.0.rows')
+        if not isinstance(rows, list):
+            raise RuntimeError('MightPulse did not return alliance leaderboard rows.')
+        result, seen = [], set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            tag = str(row.get('abbr') or '').strip()
+            if not tag or tag.casefold() in seen:
+                continue
+            seen.add(tag.casefold())
+            result.append({'kid': int(kid), 'tag': tag, 'name': str(row.get('name') or tag),
+                           'aid': str(row.get('aid') or ''), 'power': int_or_none(row.get('score')) or 0})
+        if not result:
+            raise RuntimeError(f'No alliances found in kingdom {kid}.')
+        return result
     def _alliance_info(self, alliance_id):
         with sqlite3.connect("db/alliance.sqlite", timeout=20) as conn:
             return conn.execute(
@@ -652,6 +695,14 @@ class RosterPanel(GlobalAdminView):
     async def api(self, interaction, button):
         await interaction.response.send_modal(RosterApiModal(self.cog))
 
+    @discord.ui.button(label="Test API Connection", style=discord.ButtonStyle.success, row=2)
+    async def test_api(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await self.cog.test_api_connection()
+            await interaction.followup.send('✅ MightPulse API connection successful. Authentication is working.', ephemeral=True)
+        except Exception as exc:
+            await interaction.followup.send(f'❌ API connection failed: {str(exc)[:1000]}', ephemeral=True)
     @discord.ui.button(label="Set Alliance Tag", style=discord.ButtonStyle.secondary, row=2)
     async def tag(self, interaction, button):
         await interaction.response.send_modal(RosterTagModal(self.cog))
@@ -742,7 +793,7 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
         if str(self.api_key.value or "").strip():
             self.cog.set_setting("api_key", str(self.api_key.value).strip())
         await interaction.response.send_message(
-            "Roster API settings saved. Run a scan to verify the connection and response paths.",
+            "Roster API settings saved. Use Test API Connection to verify the key.",
             ephemeral=True,
         )
 
