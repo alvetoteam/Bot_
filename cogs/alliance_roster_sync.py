@@ -638,7 +638,7 @@ class RosterPanel(GlobalAdminView):
         await interaction.response.defer(ephemeral=True)
         await self.cog.run_scan(interaction, self.selected_alliance_id)
 
-    @discord.ui.button(label="Set Interval", style=discord.ButtonStyle.secondary, row=4)
+    @discord.ui.button(label="Set Interval", style=discord.ButtonStyle.secondary, row=3)
     async def interval(self, interaction, button):
         await interaction.response.send_modal(RosterIntervalModal(self.cog))
 
