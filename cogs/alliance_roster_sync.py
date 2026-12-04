@@ -177,8 +177,7 @@ class AllianceRosterSync(commands.Cog):
         if key:
             headers[header] = prefix + key
         timeout = aiohttp.ClientTimeout(total=75, connect=15, sock_read=65)
-        async with aiohttp.ClientSession(timeout=timeout) as session:            async with session.get(url, headers=headers) as response:
-                body = await response.text()
+        async with aiohttp.ClientSession(timeout=timeout) as session:            async with session.get(url, headers=headers) as response:                body = await response.text()
                 try:
                     payload = json.loads(body) if body else {}
                 except json.JSONDecodeError as exc:
@@ -357,8 +356,7 @@ class AllianceRosterSync(commands.Cog):
         if not fid:
             return "invalid-fid"
         ok, locked_kid = resolve_alliance_kid(alliance_id)        if not ok:
-            return "kingdom-check-unavailable"
-        if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
+            return "kingdom-check-unavailable"        if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
             return "kingdom-mismatch"
         # Users is the source of truth: insert only a genuinely new FID.
         # Existing rows are never updated, replaced, or deleted by roster sync.
@@ -537,8 +535,7 @@ class AllianceRosterSync(commands.Cog):
             try:
                 channel = await self.bot.fetch_channel(channel_id)            except (discord.NotFound, discord.Forbidden):
                 log.warning("Roster report channel %s is unavailable.", channel_id)
-                return
-            except discord.HTTPException:
+                return            except discord.HTTPException:
                 log.exception("Could not fetch roster report channel %s.", channel_id)
                 return
         if channel is None:
@@ -718,7 +715,6 @@ class AllianceRosterSync(commands.Cog):
         self.auto_loop.cancel()
         self.cleanup_loop.cancel()
         self.db.close()
-
 class RosterSetupPanel(GlobalAdminView):
     """First-stage API setup and connection gate."""
     denial_text = "Only global administrators can manage Auto Alliance Scan."
@@ -844,28 +840,12 @@ class RosterSetupPanel(GlobalAdminView):
 
 
 class RosterHubPanel(GlobalAdminView):
-    """Second-stage menu: select and sync saved alliances, discover new ones, or open settings."""
+    """Second-stage menu: choose a sync target, discover alliances, or open settings."""
     denial_text = "Only global administrators can manage Auto Alliance Scan."
 
     def __init__(self, cog, owner_id):
         super().__init__(cog, owner_id)
         self.cog = cog
-        self.selected_alliance_id = None
-        rows = self.cog.db.execute(
-            "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
-        ).fetchall()
-        options = [discord.SelectOption(label="All saved alliances", value="all")]
-        options.extend(
-            discord.SelectOption(label=str(row["tag"])[:100], value=str(row["alliance_id"]))
-            for row in rows[:24]
-        )
-        select = discord.ui.Select(
-            placeholder="Select an alliance to sync (default: all)",
-            options=options,
-            row=0,
-        )
-        select.callback = self.select_alliance
-        self.add_item(select)
 
     def embed(self):
         rows = self.cog.db.execute(
@@ -877,8 +857,8 @@ class RosterHubPanel(GlobalAdminView):
             title="Alliance Roster Sync · Alliance Menu",
             description=(
                 f"**Saved Alliances:** {total} · **Configured Channels:** {channels}/{total}\n"
-                "Select an alliance above, then press **Sync Alliance**. "
-                "Choose **All saved alliances** to scan them together."
+                "Press **Sync Alliance** to choose all saved alliances or select one yourself. "
+                "The scan will only start after you confirm."
             ),
             color=discord.Color.blurple(),
         )
@@ -894,7 +874,7 @@ class RosterHubPanel(GlobalAdminView):
         embed.add_field(
             name="Button Guide",
             value=(
-                "**Sync Alliance** — Scan the selected saved alliance, or all saved alliances.\n"
+                "**Sync Alliance** — Open the complete saved-alliance selector. Choose all or one alliance, then confirm to start.\n"
                 "**New Scan** — Search a kingdom by KID and add an alliance to the saved list.\n"
                 "**Manage Alliances** — Open registration, scan mode, interval, report-channel, and review settings.\n"
                 "**Back** — Return to API setup."
@@ -903,30 +883,148 @@ class RosterHubPanel(GlobalAdminView):
         )
         return embed
 
-    async def select_alliance(self, interaction):
-        select = next(item for item in self.children if isinstance(item, discord.ui.Select))
-        self.selected_alliance_id = None if select.values[0] == "all" else int(select.values[0])
-        label = "all saved alliances" if self.selected_alliance_id is None else "the selected alliance"
-        await interaction.response.send_message(f"Sync target set to {label}.", ephemeral=True)
-
-    @discord.ui.button(label="Sync Alliance", style=discord.ButtonStyle.primary, row=1)
+    @discord.ui.button(label="Sync Alliance", style=discord.ButtonStyle.primary, row=0)
     async def sync_alliance(self, interaction, button):
-        await interaction.response.defer(ephemeral=True)
-        await self.cog.run_scan(interaction, self.selected_alliance_id)
+        rows = self.cog.db.execute(
+            "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
+        ).fetchall()
+        if not rows:
+            await interaction.response.send_message(
+                "No saved alliances yet. Use New Scan to add an alliance first.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            "Choose **All saved alliances** or select one alliance. Press **Start Sync** when ready.",
+            view=RosterSyncSelectView(self.cog, interaction.user.id, rows),
+            ephemeral=True,
+        )
 
-    @discord.ui.button(label="New Scan", style=discord.ButtonStyle.success, row=1)
+    @discord.ui.button(label="New Scan", style=discord.ButtonStyle.success, row=0)
     async def new_scan(self, interaction, button):
         await interaction.response.send_modal(RosterKidModal(self.cog))
 
-    @discord.ui.button(label="Manage Alliances", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="Manage Alliances", style=discord.ButtonStyle.secondary, row=0)
     async def manage(self, interaction, button):
         view = RosterManagementPanel(self.cog, interaction.user.id)
         await safe_edit_message(interaction, embed=view.embed(), view=view, content=None)
 
-    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=0)
     async def back(self, interaction, button):
         view = RosterSetupPanel(self.cog, interaction.user.id)
         await safe_edit_message(interaction, embed=view.embed(), view=view, content=None)
+
+
+class RosterSyncSelectView(GlobalAdminView):
+    """Explicit all-or-one alliance picker with paging and a separate confirmation."""
+    def __init__(self, cog, owner_id, rows, page=0, selected_alliance_id=None):
+        super().__init__(cog, owner_id)
+        self.cog = cog
+        self.rows = list(rows)
+        self.page = max(0, min(page, max(0, (len(self.rows) - 1) // 24)))
+        self.selected_alliance_id = selected_alliance_id
+        self._build()
+
+    def _build(self):
+        page_count = max(1, (len(self.rows) + 23) // 24)
+        start = self.page * 24
+        page_rows = self.rows[start:start + 24]
+        options = [
+            discord.SelectOption(
+                label="All saved alliances",
+                value="all",
+                description=f"Sync all {len(self.rows)} saved alliances",
+                default=self.selected_alliance_id is None,
+            )
+        ]
+        options.extend(
+            discord.SelectOption(
+                label=str(row["tag"])[:100],
+                value=str(row["alliance_id"]),
+                default=self.selected_alliance_id == int(row["alliance_id"]),
+            )
+            for row in page_rows
+        )
+        select = discord.ui.Select(
+            placeholder=f"Choose sync target · Page {self.page + 1}/{page_count}",
+            options=options,
+            min_values=1,
+            max_values=1,
+            row=0,
+        )
+        select.callback = self.choose
+        self.add_item(select)
+
+        if self.page > 0:
+            previous = discord.ui.Button(
+                label="Previous", style=discord.ButtonStyle.secondary, row=1
+            )
+            previous.callback = self.previous
+            self.add_item(previous)
+        if start + 24 < len(self.rows):
+            following = discord.ui.Button(
+                label="Next", style=discord.ButtonStyle.secondary, row=1
+            )
+            following.callback = self.next
+            self.add_item(following)
+
+        start_button = discord.ui.Button(
+            label="Start Sync", style=discord.ButtonStyle.success, row=2
+        )
+        start_button.callback = self.start_sync
+        self.add_item(start_button)
+
+    def _summary(self):
+        if self.selected_alliance_id is None:
+            return f"Selected: **All saved alliances ({len(self.rows)})**."
+        row = next(
+            (item for item in self.rows
+             if int(item["alliance_id"]) == self.selected_alliance_id),
+            None,
+        )
+        return (
+            f"Selected: **{row['tag']}**."
+            if row else "Selected alliance is no longer registered. Please choose again."
+        )
+
+    async def choose(self, interaction):
+        select = next(item for item in self.children if isinstance(item, discord.ui.Select))
+        value = select.values[0]
+        self.selected_alliance_id = None if value == "all" else int(value)
+        await interaction.response.edit_message(
+            content=self._summary() + " Press **Start Sync** to begin.",
+            view=self,
+        )
+
+    async def previous(self, interaction):
+        view = RosterSyncSelectView(
+            self.cog, self.owner_id, self.rows, self.page - 1,
+            self.selected_alliance_id,
+        )
+        await interaction.response.edit_message(view=view)
+
+    async def next(self, interaction):
+        view = RosterSyncSelectView(
+            self.cog, self.owner_id, self.rows, self.page + 1,
+            self.selected_alliance_id,
+        )
+        await interaction.response.edit_message(view=view)
+
+    async def start_sync(self, interaction):
+        # Refresh registration data before scanning so a removed alliance cannot be selected.
+        rows = self.cog.db.execute(
+            "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
+        ).fetchall()
+        if self.selected_alliance_id is not None and not any(
+            int(row["alliance_id"]) == self.selected_alliance_id for row in rows
+        ):
+            await interaction.response.edit_message(
+                content="That alliance is no longer saved. Reopen the selector and choose again.",
+                view=None,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        await self.cog.run_scan(interaction, self.selected_alliance_id)
 
 
 class RosterManagementPanel(GlobalAdminView):
@@ -1077,8 +1175,7 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
     api_key = discord.ui.TextInput(
         label="API Key (leave blank to keep current)",
         required=False, style=discord.TextStyle.short, max_length=300,
-    )
-    path = discord.ui.TextInput(
+    )    path = discord.ui.TextInput(
         label="Alliance endpoint path",
         default="/v1/alliances/{kid}/{tag}?include=info,roster&wait=30",
         max_length=300,
@@ -1257,8 +1354,7 @@ class RosterModeSelectView(GlobalAdminView):
         target.callback = self.choose_target
         self.add_item(target)
         mode = discord.ui.Select(
-            placeholder="Choose Manual or Automatic",
-            options=[
+            placeholder="Choose Manual or Automatic",            options=[
                 discord.SelectOption(label="Manual", value="manual"),
                 discord.SelectOption(label="Automatic", value="automatic"),
             ], row=1,
