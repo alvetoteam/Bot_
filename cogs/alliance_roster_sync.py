@@ -384,9 +384,9 @@ class AllianceRosterSync(commands.Cog):
         )
         embed.add_field(
             name="Registered Alliances",
-            value="\n".join(
-                f"**{r['tag']}** · KID `{r['kid'] or '—'}` · "
-                f"Reports: {f'<#{r["log_channel_id"]}>' if r['log_channel_id'] else 'current menu channel'}"
+            value="\\n".join(
+                f"**{r['tag']}** · KID `{r['kid'] or '—'}` · Reports: "
+                + (f"<#{r['log_channel_id']}>" if r["log_channel_id"] else "current menu channel")
                 for r in tags
             ) or "No alliances registered.",
             inline=False,
