@@ -17,7 +17,6 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
-from .permission_handler import PermissionManager
 from .pimp_my_bot import GlobalAdminView, require_global_admin, safe_edit_message, report_failed_click
 from .alliance import resolve_alliance_kid, kingdom_lock_reason
 
@@ -146,13 +145,6 @@ class AllianceRosterSync(commands.Cog):
                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         (key, jdump(value)))
         self.db.commit()
-
-    async def _admin(self, interaction: discord.Interaction) -> bool:
-        try:
-            allowed, *_ = PermissionManager.is_admin(interaction.user.id)
-            return bool(allowed)
-        except Exception:
-            return False
 
     async def _api_roster(self, kid: int, tag: str):
         """Fetch one complete, usable alliance snapshot from the configured API."""
