@@ -16,6 +16,31 @@ from .pimp_my_bot import (
 logger = logging.getLogger('bot')
 
 
+def _parse_hex_color(value, fallback: int) -> int:
+    """Parse a #RRGGBB theme color safely."""
+    try:
+        value = str(value or "").strip().lstrip("#")
+        return int(value, 16) if len(value) == 6 else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def build_session_embed(session, *, color_role="header1", **kwargs) -> discord.Embed:
+    """Build an embed using the theme currently being edited, not the active theme."""
+    data = getattr(session, "theme_data", {}) or {}
+    roles = {
+        "primary": ("emColorString1", 0x3498DB),
+        "secondary": ("emColorString2", 0xE74C3C),
+        "success": ("emColorString3", 0x2ECC71),
+        "warning": ("emColorString4", 0xF1C40F),
+        "header1": ("headerColor1", 0x1F77B4),
+        "header2": ("headerColor2", 0x28A745),
+    }
+    color_key, fallback = roles.get(color_role, roles["header1"])
+    color = kwargs.pop("color", _parse_hex_color(data.get(color_key), fallback))
+    return build_session_embed(self.session,color=color, **kwargs)
+
+
 def format_emoji_for_display(value: str) -> str:
     """Format an emoji value for display in select option descriptions.
 
@@ -317,11 +342,12 @@ class ThemeEditorHub(discord.ui.View):
         description = self.session.get_description()
         created_at = self.session.get_created_at()
 
-        embed = discord.Embed(
+        embed = build_session_embed(self.session,
             title=f"{theme.paletteIcon} Theme Editor: {self.session.theme_name}",
-            color=theme.emColor1
+            color_role="header1"
         )
 
+        embed.set_author(name="KSA • Theme Studio")
         # Add description and created date to embed description
         desc_parts = []
         if self.session.theme_name != "default":
@@ -335,7 +361,9 @@ class ThemeEditorHub(discord.ui.View):
 
         # Add confirmation footer if provided
         if confirmation:
-            embed.set_footer(text=f"✓ {confirmation}")
+            embed.set_footer(text=f"✓ {confirmation} • {self.session.theme_name}")
+        else:
+            embed.set_footer(text=f"Editing • {self.session.theme_name} • Changes are saved as you go")
 
         # Add each category as a field - emoji only, no names
         for cat_name, icon_list in ICON_CATEGORIES.items():
@@ -580,7 +608,7 @@ class IconCategoryView(discord.ui.View):
 
         icons = ICON_CATEGORIES.get(self.category_name, [])
 
-        embed = discord.Embed(
+        embed = build_session_embed(self.session,
             title=f"{theme.settingsIcon} Editing: {self.category_name} Icons",
             description=f"Select an icon from the dropdown to edit it.\n{theme.lowerDivider}",
             color=theme.emColor1
@@ -613,7 +641,7 @@ class IconCategoryView(discord.ui.View):
 
         # Show edit choice view
         view = IconEditChoiceView(self.cog, self.session, icon_name, current_value, self)
-        embed = discord.Embed(
+        embed = build_session_embed(self.session,
             title=f"{theme.editListIcon} Edit: {icon_name}",
             description=(
                 f"**Current value:** {current_value}\n\n"
@@ -621,7 +649,7 @@ class IconCategoryView(discord.ui.View):
                 f"• Click **Enter URL** to provide an image URL\n"
                 f"• Or send an emoji/image in chat (within 5 minutes)"
             ),
-            color=theme.emColor2
+            color_role="secondary"
         )
 
         # Register emoji edit session so on_message listener can pick up emoji input
@@ -762,10 +790,10 @@ class IconUrlModal(discord.ui.Modal):
             logger.error(f"Icon update error: {e}")
             print(f"Icon update error: {e}")
 
-            error_embed = discord.Embed(
+            error_embed = build_session_embed(self.session,
                 title=f"{theme.deniedIcon} Update Failed",
                 description=f"Error updating icon: {e}",
-                color=0xFF0000
+                color_role="warning"
             )
             await interaction.edit_original_response(
                 embed=error_embed,
@@ -885,7 +913,7 @@ class DividerEditorView(discord.ui.View):
         cb2 = "[ code ]" if self.session.theme_data.get('dividerCodeBlock2') else "[ plain ]"
         cb3 = "[ code ]" if self.session.theme_data.get('dividerCodeBlock3') else "[ plain ]"
 
-        embed = discord.Embed(
+        embed = build_session_embed(self.session,
             title=f"{theme.settingsIcon} Edit Dividers",
             description=(
                 "Configure the divider patterns used throughout the bot.\n\n"
@@ -1420,16 +1448,19 @@ class ColorEditorView(discord.ui.View):
         h1 = self.session.theme_data.get('headerColor1', '#1F77B4')
         h2 = self.session.theme_data.get('headerColor2', '#28A745')
 
-        # Use the first embed color as the embed's actual color for preview
-        try:
-            embed_color = int(c1.lstrip('#'), 16)
-        except ValueError:
-            embed_color = theme.emColor1
+        # Preview the exact color the user just edited, including both header accents.
+        color_map = {
+            "emColorString1": c1, "emColorString2": c2,
+            "emColorString3": c3, "emColorString4": c4,
+            "headerColor1": h1, "headerColor2": h2,
+        }
+        preview_hex = color_map.get(self._last_edited_field, h1)
+        embed_color = _parse_hex_color(preview_hex, 0x1F77B4)
 
         # Store confirmation for footer
         self._pending_confirmation = confirmation
 
-        embed = discord.Embed(
+        embed = build_session_embed(self.session,
             title=f"{theme.paletteIcon} Edit Colors",
             description=(
                 "Configure the colors in embeds and headers.\n"
