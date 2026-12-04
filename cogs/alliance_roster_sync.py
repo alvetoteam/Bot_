@@ -532,7 +532,7 @@ class AllianceRosterSync(commands.Cog):
             else:
                 rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE alliance_id=?", (alliance_id,)).fetchall()
             if not rows:
-                await interaction.followup.send("No alliance tags configured. Use the Set Alliance Tag button first.", ephemeral=True)
+                await interaction.followup.send("No saved alliance scans yet. Use New Scan to enter a KID and choose an alliance.", ephemeral=True)
                 return
             successful = 0
             failures = []
@@ -713,7 +713,7 @@ class RosterPanel(GlobalAdminView):
             "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
         ).fetchall()
         if not rows:
-            await interaction.response.send_message("Register an alliance first.", ephemeral=True)
+            await interaction.response.send_message("Save a scan first using New Scan.", ephemeral=True)
             return
         await interaction.response.send_message(
             "Choose the alliance, then choose its report channel.",
