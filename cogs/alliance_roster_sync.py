@@ -365,7 +365,9 @@ class AllianceRosterSync(commands.Cog):
         mode = self.setting("mode")
         ar = bool(self.setting("auto_register"))
         rm = bool(self.setting("auto_remove"))
-        tags = self.db.execute("SELECT alliance_id,tag FROM alliance_tags ORDER BY alliance_id").fetchall()
+        tags = self.db.execute(
+            "SELECT alliance_id,tag,kid,log_channel_id FROM alliance_tags ORDER BY alliance_id"
+        ).fetchall()
         embed = discord.Embed(title="Alliance Roster Sync", color=discord.Color.blurple())
         embed.description = (
             f"**Mode:** {mode.title()}  | **Interval:** {self.setting('interval_hours')}h\n"
@@ -380,7 +382,15 @@ class AllianceRosterSync(commands.Cog):
             f"**API:** {'Configured' if self.setting('api_key') and self.setting('base_url') else 'Not configured'}\n"
             "**Log channel:** Not set"
         )
-        embed.add_field(name="Alliance Tags", value="\n".join(f"`{r['alliance_id']}` → **{r['tag']}**" for r in tags) or "No tags configured.", inline=False)
+        embed.add_field(
+            name="Registered Alliances",
+            value="\n".join(
+                f"**{r['tag']}** · KID `{r['kid'] or '—'}` · "
+                f"Reports: {f'<#{r["log_channel_id"]}>' if r['log_channel_id'] else 'current menu channel'}"
+                for r in tags
+            ) or "No alliances registered.",
+            inline=False,
+        )
         return embed
 
     async def run_scan(self, interaction, alliance_id=None):
@@ -528,7 +538,7 @@ class RosterPanel(discord.ui.View):
 class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
     base_url = discord.ui.TextInput(label="Base URL", default="https://api.mightpulse.com", max_length=200)
     api_key = discord.ui.TextInput(label="API Key", required=False, style=discord.TextStyle.short, max_length=300)
-    path = discord.ui.TextInput(label="Alliance endpoint path", default="/v1/alliances/{kid}/{tag}?include=roster", max_length=300)
+    path = discord.ui.TextInput(label="Alliance endpoint path", default="/v1/alliances/{kid}/{tag}?include=info,roster&wait=30", max_length=300)
     def __init__(self,cog):
         super().__init__()
         self.cog=cog
