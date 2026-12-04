@@ -463,7 +463,31 @@ class RosterPanel(discord.ui.View):
     def __init__(self, cog):
         super().__init__(timeout=300)
         self.cog = cog
+        self.selected_alliance_id = None
+        rows = self.cog.db.execute(
+            "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
+        ).fetchall()
+        options = [discord.SelectOption(label="All registered alliances", value="all")]
+        options.extend(
+            discord.SelectOption(label=str(row["tag"])[:100], value=str(row["alliance_id"]))
+            for row in rows[:24]
+        )
+        alliance_select = discord.ui.Select(
+            placeholder="Choose alliance to sync (default: all)",
+            options=options,
+            row=4,
+        )
+        alliance_select.callback = self.select_alliance
+        self.add_item(alliance_select)
         self.refresh()
+
+    async def select_alliance(self, interaction):
+        select = next(item for item in self.children if isinstance(item, discord.ui.Select))
+        value = select.values[0]
+        self.selected_alliance_id = None if value == "all" else int(value)
+        await interaction.response.send_message(
+            "Sync target updated.", ephemeral=True
+        )
 
     def refresh(self):
         self.auto_register.label = f"Auto Register: {'ON' if self.cog.setting('auto_register') else 'OFF'}"
@@ -499,7 +523,11 @@ class RosterPanel(discord.ui.View):
     @discord.ui.button(label="Sync Now", style=discord.ButtonStyle.primary, row=1)
     async def sync_now(self, interaction, button):
         await interaction.response.defer(ephemeral=True)
-        await self.cog.run_scan(interaction)
+        await self.cog.run_scan(interaction, self.selected_alliance_id)
+
+    @discord.ui.button(label="Set Interval", style=discord.ButtonStyle.secondary, row=4)
+    async def interval(self, interaction, button):
+        await interaction.response.send_modal(RosterIntervalModal(self.cog))
 
     @discord.ui.button(label="Set API", style=discord.ButtonStyle.secondary, row=2)
     async def api(self, interaction, button):
@@ -534,6 +562,28 @@ class RosterPanel(discord.ui.View):
         embed = discord.Embed(title="New Members Review", color=discord.Color.gold())
         embed.description = "\n".join(f"**{r['nickname']}** — `{r['fid']}` · KID {r['kid']} · Alliance `{r['alliance_id']}`" for r in rows[:40])
         await interaction.response.send_message(embed=embed, view=ReviewView(self.cog), ephemeral=True)
+
+class RosterIntervalModal(discord.ui.Modal, title="Automatic Scan Interval"):
+    hours = discord.ui.TextInput(label="Interval in hours (1–720)", default="24", max_length=3)
+
+    def __init__(self, cog):
+        super().__init__()
+        self.cog = cog
+        self.hours.default = str(self.cog.setting("interval_hours"))
+
+    async def on_submit(self, interaction):
+        value = int_or_none(self.hours.value)
+        if value is None or not 1 <= value <= 720:
+            await interaction.response.send_message(
+                "Enter a whole number from 1 to 720 hours.", ephemeral=True
+            )
+            return
+        self.cog.set_setting("interval_hours", value)
+        await interaction.response.send_message(
+            f"Automatic scans are now scheduled every **{value} hour(s)**.",
+            ephemeral=True,
+        )
+
 
 class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
     base_url = discord.ui.TextInput(label="Base URL", default="https://api.mightpulse.com", max_length=200)
