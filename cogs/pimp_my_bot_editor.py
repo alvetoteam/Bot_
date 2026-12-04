@@ -38,7 +38,7 @@ def build_session_embed(session, *, color_role="header1", **kwargs) -> discord.E
     }
     color_key, fallback = roles.get(color_role, roles["header1"])
     color = kwargs.pop("color", _parse_hex_color(data.get(color_key), fallback))
-    return build_session_embed(self.session,color=color, **kwargs)
+    return discord.Embed(color=color, **kwargs)
 
 
 def format_emoji_for_display(value: str) -> str:
