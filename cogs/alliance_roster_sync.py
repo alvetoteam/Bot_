@@ -229,11 +229,49 @@ class AllianceRosterSync(commands.Cog):
             if not (has_fresh_section(payload, "info") and has_fresh_section(payload, "roster")):
                 raise RuntimeError("MightPulse did not confirm that both alliance info and roster data are fresh; previous snapshot preserved.")
 
-        alliance = get_path(payload, "alliance")
+        # MightPulse documents alliance info under "alliance" and roster rows under
+        # "members". Accept common wrapper variants too, so an API envelope does
+        # not make a valid response look like an empty roster.
+        def find_first_dict(nodes, names):
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                for name in names:
+                    value = node.get(name)
+                    if isinstance(value, dict):
+                        return value
+            return None
+
+        def find_first_list(nodes, names):
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                for name in names:
+                    value = node.get(name)
+                    if isinstance(value, list):
+                        return value
+            return None
+
+        containers = [payload]
+        for key_name in ("data", "result", "response"):
+            nested = payload.get(key_name)
+            if isinstance(nested, dict):
+                containers.append(nested)
+
+        alliance = find_first_dict(containers, ("alliance", "info"))
         roster_path = str(self.setting("roster_path") or "members").strip()
         members = get_path(payload, roster_path)
+        if not isinstance(members, list):
+            members = find_first_list(containers, (roster_path, "members", "roster"))
         if not isinstance(alliance, dict) or not isinstance(members, list):
-            raise RuntimeError(f"API response must contain alliance info and a member list at '{roster_path}'; snapshot was not changed.")
+            top_keys = ", ".join(sorted(str(k) for k in payload.keys())[:30])
+            raise RuntimeError(
+                "MightPulse returned HTTP 200, but the expected alliance/member data "
+                f"was not found (alliance object: {isinstance(alliance, dict)}, "
+                f"member list: {isinstance(members, list)}). Top-level keys: {top_keys}. "
+                "Check that the endpoint uses include=info,roster and member path is 'members'. "
+                "Previous snapshot was preserved."
+            )
         fields = self.setting("fields")
         if not isinstance(fields, dict):
             fields = DEFAULTS["fields"]
