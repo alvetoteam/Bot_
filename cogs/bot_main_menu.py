@@ -2935,50 +2935,6 @@ class MaintenanceView(discord.ui.View):
             print(f"Error loading Bot Presence: {e}")
 
     @discord.ui.button(
-        label="Request Support",
-        emoji=theme.supportIcon,
-        style=discord.ButtonStyle.primary,
-        custom_id="request_support",
-        row=1
-    )
-    async def support_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        try:
-            support_cog = self.cog.bot.get_cog("SupportOperations")
-            if support_cog:
-                # Skip the intermediate Support Operations submenu — show the
-                # support info directly. Gather Logs lives under Bot Health now.
-                await support_cog.show_support_info(interaction)
-            else:
-                await interaction.response.send_message(
-                    f"{theme.deniedIcon} Support Operations module not found.",
-                    ephemeral=True
-                )
-        except Exception as e:
-            logger.error(f"Error loading Support menu: {e}")
-            print(f"Error loading Support menu: {e}")
-
-    @discord.ui.button(
-        label="About Project",
-        emoji=theme.infoIcon,
-        style=discord.ButtonStyle.secondary,
-        custom_id="about_project",
-        row=1
-    )
-    async def about_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        try:
-            support_cog = self.cog.bot.get_cog("SupportOperations")
-            if support_cog:
-                await support_cog.show_about_menu(interaction)
-            else:
-                await interaction.response.send_message(
-                    f"{theme.deniedIcon} Support Operations module not found.",
-                    ephemeral=True
-                )
-        except Exception as e:
-            logger.error(f"Error loading About menu: {e}")
-            print(f"Error loading About menu: {e}")
-
-    @discord.ui.button(
         label="External OCR Service",
         emoji=theme.globeIcon,
         style=discord.ButtonStyle.secondary,
