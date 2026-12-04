@@ -357,8 +357,10 @@ class AllianceRosterSync(commands.Cog):
         fid = int_or_none(item.get("fid"))
         if not fid:
             return "invalid-fid"
-        ok, locked_kid = resolve_alliance_kid(alliance_id)        if not ok:
-            return "kingdom-check-unavailable"        if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
+        ok, locked_kid = resolve_alliance_kid(alliance_id)
+        if not ok:
+            return "kingdom-check-unavailable"
+        if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
             return "kingdom-mismatch"
         # Users is the source of truth: insert only a genuinely new FID.
         # Existing rows are never updated, replaced, or deleted by roster sync.
@@ -535,9 +537,11 @@ class AllianceRosterSync(commands.Cog):
         channel = self.bot.get_channel(channel_id) if channel_id else None
         if channel is None and channel_id:
             try:
-                channel = await self.bot.fetch_channel(channel_id)            except (discord.NotFound, discord.Forbidden):
+                channel = await self.bot.fetch_channel(channel_id)
+            except (discord.NotFound, discord.Forbidden):
                 log.warning("Roster report channel %s is unavailable.", channel_id)
-                return            except discord.HTTPException:
+                return
+            except discord.HTTPException:
                 log.exception("Could not fetch roster report channel %s.", channel_id)
                 return
         if channel is None:
@@ -659,7 +663,8 @@ class AllianceRosterSync(commands.Cog):
     async def auto_loop(self):
         if self._scan_lock.locked():
             return
-        interval = max(1, min(720, int(self.setting("interval_hours") or 12)))        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id").fetchall()
+        interval = max(1, min(720, int(self.setting("interval_hours") or 12)))
+        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id").fetchall()
         async with self._scan_lock:
             for row in rows:
                 aid = row["alliance_id"]
@@ -1177,7 +1182,8 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
     api_key = discord.ui.TextInput(
         label="API Key (leave blank to keep current)",
         required=False, style=discord.TextStyle.short, max_length=300,
-    )    path = discord.ui.TextInput(
+    )
+    path = discord.ui.TextInput(
         label="Alliance endpoint path",
         default="/v1/alliances/{kid}/{tag}?include=info,roster&wait=30",
         max_length=300,
