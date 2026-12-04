@@ -431,12 +431,12 @@ class AllianceRosterSync(commands.Cog):
                 return
 
     async def show_panel(self, interaction: discord.Interaction):
-        """Open the panel through the same global-admin and safe-response flow as Player Sync."""
-        if not await require_global_admin(
-            interaction, "Only global administrators can manage Auto Alliance Scan."
-        ):
-            return
+        """Open the panel using the same entry flow as Player Sync."""
         try:
+            if not await require_global_admin(
+                interaction, RosterPanel.denial_text
+            ):
+                return
             view = RosterPanel(self, interaction.user.id)
             await view.show(interaction)
         except Exception as exc:
@@ -572,6 +572,8 @@ class AllianceRosterSync(commands.Cog):
         self.db.close()
 
 class RosterPanel(GlobalAdminView):
+    denial_text = "Only global administrators can manage Auto Alliance Scan."
+
     def __init__(self, cog, owner_id):
         super().__init__(cog, owner_id)
         self.cog = cog
