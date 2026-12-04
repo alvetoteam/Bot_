@@ -177,8 +177,7 @@ class AllianceRosterSync(commands.Cog):
         if key:
             headers[header] = prefix + key
         timeout = aiohttp.ClientTimeout(total=75, connect=15, sock_read=65)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, headers=headers) as response:
+        async with aiohttp.ClientSession(timeout=timeout) as session:            async with session.get(url, headers=headers) as response:
                 body = await response.text()
                 try:
                     payload = json.loads(body) if body else {}
@@ -357,8 +356,7 @@ class AllianceRosterSync(commands.Cog):
         fid = int_or_none(item.get("fid"))
         if not fid:
             return "invalid-fid"
-        ok, locked_kid = resolve_alliance_kid(alliance_id)
-        if not ok:
+        ok, locked_kid = resolve_alliance_kid(alliance_id)        if not ok:
             return "kingdom-check-unavailable"
         if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
             return "kingdom-mismatch"
@@ -537,8 +535,7 @@ class AllianceRosterSync(commands.Cog):
         channel = self.bot.get_channel(channel_id) if channel_id else None
         if channel is None and channel_id:
             try:
-                channel = await self.bot.fetch_channel(channel_id)
-            except (discord.NotFound, discord.Forbidden):
+                channel = await self.bot.fetch_channel(channel_id)            except (discord.NotFound, discord.Forbidden):
                 log.warning("Roster report channel %s is unavailable.", channel_id)
                 return
             except discord.HTTPException:
@@ -610,7 +607,7 @@ class AllianceRosterSync(commands.Cog):
         """Open the panel using the same entry flow as Player Sync."""
         try:
             if not await require_global_admin(
-                interaction, RosterPanel.denial_text
+                interaction, RosterSetupPanel.denial_text
             ):
                 return
             view = RosterSetupPanel(self, interaction.user.id)
@@ -618,60 +615,6 @@ class AllianceRosterSync(commands.Cog):
         except Exception as exc:
             log.exception("Could not open the Auto Alliance Scan panel.")
             await report_failed_click(interaction, "Auto Alliance Scan panel", exc)
-
-    def _panel_embed(self):
-        mode = self.setting("mode")
-        ar = bool(self.setting("auto_register"))
-        rm = bool(self.setting("auto_remove"))
-        tags = self.db.execute(
-            "SELECT alliance_id,tag,kid,log_channel_id,automatic,auto_register FROM alliance_tags ORDER BY alliance_id"
-        ).fetchall()
-        embed = discord.Embed(title="Alliance Roster Sync", color=discord.Color.blurple())
-        total_alliances = len(tags)
-        configured_channels = sum(1 for row in tags if row["log_channel_id"])
-        embed.description = (
-            f"**Saved alliances:** {total_alliances} · "
-            f"**Report channels:** {configured_channels}/{total_alliances} configured\n"
-            f"**Scan interval:** {self.setting('interval_hours')}h · "
-            f"**API:** {'Configured' if self.setting('api_key') and self.setting('base_url') else 'Not configured'}\n"
-            "**Auto Remove:** OFF (safe mode)"
-        )
-        embed.add_field(
-            name=f"Saved Alliances ({total_alliances}) · Report Channels",
-            value="\n".join(
-                f"**{r['tag']}** · KID `{r['kid'] or '—'}` · "
-                f"{'🟢 Automatic' if r['automatic'] else '⚪ Manual'} · "
-                f"Auto-add: {'ON' if r['auto_register'] else 'OFF'} · "
-                + (f"Channel: <#{r['log_channel_id']}>" if r['log_channel_id'] else "Channel: not set")
-                for r in tags
-            ) or "No alliances registered yet. Use **New Scan** to add one.",
-            inline=False,
-        )
-        embed.add_field(
-            name="Scan & Automation",
-            value=(
-                "**Alliance selector** — Choose one saved alliance, or all saved alliances.\n"
-                "**Auto Register** — Automatically add newly discovered players to Users; existing player records are never overwritten.\n"
-                "**Auto Remove** — Currently disabled to protect player data.\n"
-                "**Manual / Automatic** — Set selected alliances to manual scans or scheduled scans.\n"
-                "**Sync Now** — Start a roster scan for the selected alliance(s).\n"
-                "**Set Interval** — Set how often automatic scans run (1–720 hours)."
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="Setup & Review",
-            value=(
-                "**Set API** — Save the MightPulse API URL, key, endpoint, and roster JSON path.\n"
-                "**Test API Connection** — Verify the saved API credentials and connection.\n"
-                "**New Scan** — Enter a KID, find its alliances, then save an alliance for roster tracking.\n"
-                "**Set Report Channel** — Assign or change the report channel for each saved alliance.\n"
-                "**Review New Members** — Review discovered players; import new records or keep them out of Users.\n"
-                "**Back** — Return to the Alliance Menu."
-            ),
-            inline=False,
-        )
-        return embed
 
     async def run_scan(self, interaction, alliance_id=None):
         if self._scan_lock.locked():
@@ -717,8 +660,7 @@ class AllianceRosterSync(commands.Cog):
     async def auto_loop(self):
         if self._scan_lock.locked():
             return
-        interval = max(1, min(720, int(self.setting("interval_hours") or 12)))
-        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id").fetchall()
+        interval = max(1, min(720, int(self.setting("interval_hours") or 12)))        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id").fetchall()
         async with self._scan_lock:
             for row in rows:
                 aid = row["alliance_id"]
@@ -897,8 +839,7 @@ class RosterSetupPanel(GlobalAdminView):
             self.refresh()
             await interaction.edit_original_response(
                 content=f"❌ API connection failed: {str(exc)[:900]}",
-                embed=self.embed(),
-                view=self,
+                embed=self.embed(),                view=self,
             )
 
 
@@ -979,8 +920,8 @@ class RosterHubPanel(GlobalAdminView):
 
     @discord.ui.button(label="Manage Alliances", style=discord.ButtonStyle.secondary, row=1)
     async def manage(self, interaction, button):
-        view = RosterPanel(self.cog, interaction.user.id)
-        await safe_edit_message(interaction, embed=self.cog._panel_embed(), view=view, content=None)
+        view = RosterManagementPanel(self.cog, interaction.user.id)
+        await safe_edit_message(interaction, embed=view.embed(), view=view, content=None)
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=1)
     async def back(self, interaction, button):
@@ -988,62 +929,77 @@ class RosterHubPanel(GlobalAdminView):
         await safe_edit_message(interaction, embed=view.embed(), view=view, content=None)
 
 
-class RosterPanel(GlobalAdminView):
+class RosterManagementPanel(GlobalAdminView):
+    """Dedicated alliance-management screen; no legacy setup or scan controls."""
     denial_text = "Only global administrators can manage Auto Alliance Scan."
 
     def __init__(self, cog, owner_id):
         super().__init__(cog, owner_id)
         self.cog = cog
-        self.selected_alliance_id = None
-        rows = self.cog.db.execute(
-            "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
-        ).fetchall()
-        options = [discord.SelectOption(label="All registered alliances", value="all")]
-        options.extend(
-            discord.SelectOption(label=str(row["tag"])[:100], value=str(row["alliance_id"]))
-            for row in rows[:24]
-        )
-        alliance_select = discord.ui.Select(
-            placeholder="Choose alliance to sync (default: all)",
-            options=options,
-            row=4,
-        )
-        alliance_select.callback = self.select_alliance
-        self.add_item(alliance_select)
         self.refresh()
 
-    async def show(self, interaction):
-        await safe_edit_message(
-            interaction, embed=self.cog._panel_embed(), view=self, content=None
-        )
-
-    async def select_alliance(self, interaction):
-        select = next(item for item in self.children if isinstance(item, discord.ui.Select))
-        value = select.values[0]
-        self.selected_alliance_id = None if value == "all" else int(value)
-        await interaction.response.send_message(
-            "Sync target updated.", ephemeral=True
-        )
-
     def refresh(self):
-        self.auto_register.label = f"Auto Register: {'ON' if self.cog.setting('auto_register') else 'OFF'}"
-        self.auto_register.style = discord.ButtonStyle.success if self.cog.setting("auto_register") else discord.ButtonStyle.danger
+        enabled = bool(self.cog.setting("auto_register"))
+        self.auto_register.label = f"Auto Register: {'ON' if enabled else 'OFF'}"
+        self.auto_register.style = discord.ButtonStyle.success if enabled else discord.ButtonStyle.danger
         self.auto_remove.label = "Auto Remove: OFF (safe mode)"
         self.auto_remove.style = discord.ButtonStyle.secondary
         self.auto_remove.disabled = True
 
-    @discord.ui.button(label="Auto Register", style=discord.ButtonStyle.danger, row=0)
+    def embed(self):
+        rows = self.cog.db.execute(
+            "SELECT alliance_id,tag,kid,log_channel_id,automatic,auto_register "
+            "FROM alliance_tags ORDER BY tag"
+        ).fetchall()
+        total = len(rows)
+        channels = sum(1 for row in rows if row["log_channel_id"])
+        embed = discord.Embed(
+            title="Alliance Roster Sync · Manage Alliances",
+            description=(
+                f"**Saved Alliances:** {total} · **Report Channels:** {channels}/{total}\n"
+                f"**Auto Register:** {'ON' if self.cog.setting('auto_register') else 'OFF'}\n"
+                "**Auto Remove:** OFF (safe mode)"
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(
+            name=f"Alliance Settings ({total})",
+            value="\n".join(
+                f"**{row['tag']}** · KID `{row['kid'] or '—'}` · "
+                f"{'Automatic' if row['automatic'] else 'Manual'} · "
+                f"Auto-add: {'ON' if row['auto_register'] else 'OFF'} · "
+                f"{'<#' + str(row['log_channel_id']) + '>' if row['log_channel_id'] else 'No report channel'}"
+                for row in rows
+            ) or "No alliances registered. Use **Back** and choose **New Scan**.",
+            inline=False,
+        )
+        embed.add_field(
+            name="Management Guide",
+            value=(
+                "**Auto Register** — Toggle automatic import of newly discovered players. Existing Users records are never overwritten.\n"
+                "**Manual / Automatic** — Choose which saved alliances use scheduled scans.\n"
+                "**Set Interval** — Change the scheduled scan interval (1–720 hours).\n"
+                "**Set Report Channel** — Assign a report channel to a saved alliance.\n"
+                "**Review New Members** — Review discoveries before importing them.\n"
+                "**Auto Remove** — Disabled to protect existing player data.\n"
+                "**Back** — Return to the Alliance Menu."
+            ),
+            inline=False,
+        )
+        return embed
+
+    async def show(self, interaction):
+        await safe_edit_message(interaction, embed=self.embed(), view=self, content=None)
+
+    @discord.ui.button(label="Auto Register: OFF", style=discord.ButtonStyle.danger, row=0)
     async def auto_register(self, interaction, button):
         self.cog.set_setting("auto_register", 0 if self.cog.setting("auto_register") else 1)
         self.refresh()
-        await interaction.response.edit_message(embed=self.cog._panel_embed(), view=self)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
 
-    @discord.ui.button(label="Auto Remove", style=discord.ButtonStyle.danger, row=0)
+    @discord.ui.button(label="Auto Remove: OFF (safe mode)", style=discord.ButtonStyle.secondary, row=0, disabled=True)
     async def auto_remove(self, interaction, button):
-        await interaction.response.send_message(
-            "Auto-remove is disabled until it can use the bot's existing safe removal workflow.",
-            ephemeral=True,
-        )
+        return
 
     @discord.ui.button(label="Manual / Automatic", style=discord.ButtonStyle.secondary, row=1)
     async def mode(self, interaction, button):
@@ -1052,38 +1008,17 @@ class RosterPanel(GlobalAdminView):
             view=RosterModeSelectView(self.cog, interaction.user.id), ephemeral=True,
         )
 
-    @discord.ui.button(label="Sync Now", style=discord.ButtonStyle.primary, row=1)
-    async def sync_now(self, interaction, button):
-        await interaction.response.defer(ephemeral=True)
-        await self.cog.run_scan(interaction, self.selected_alliance_id)
-
-    @discord.ui.button(label="Set Interval", style=discord.ButtonStyle.secondary, row=3)
+    @discord.ui.button(label="Set Interval", style=discord.ButtonStyle.secondary, row=1)
     async def interval(self, interaction, button):
         await interaction.response.send_modal(RosterIntervalModal(self.cog))
 
-    @discord.ui.button(label="Set API", style=discord.ButtonStyle.secondary, row=2)
-    async def api(self, interaction, button):
-        await interaction.response.send_modal(RosterApiModal(self.cog))
-
-    @discord.ui.button(label="Test API Connection", style=discord.ButtonStyle.success, row=2)
-    async def test_api(self, interaction, button):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            await self.cog.test_api_connection()
-            await interaction.followup.send('✅ MightPulse API connection successful. Authentication is working.', ephemeral=True)
-        except Exception as exc:
-            await interaction.followup.send(f'❌ API connection failed: {str(exc)[:1000]}', ephemeral=True)
-    @discord.ui.button(label="New Scan", style=discord.ButtonStyle.success, row=2)
-    async def tag(self, interaction, button):
-        await interaction.response.send_modal(RosterKidModal(self.cog))
-
-    @discord.ui.button(label="Set Report Channel", style=discord.ButtonStyle.secondary, row=3)
+    @discord.ui.button(label="Set Report Channel", style=discord.ButtonStyle.secondary, row=2)
     async def channel(self, interaction, button):
         rows = self.cog.db.execute(
             "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
         ).fetchall()
         if not rows:
-            await interaction.response.send_message("Save a scan first using New Scan.", ephemeral=True)
+            await interaction.response.send_message("Save an alliance first using New Scan.", ephemeral=True)
             return
         await interaction.response.send_message(
             "Choose the alliance, then choose its report channel.",
@@ -1091,22 +1026,29 @@ class RosterPanel(GlobalAdminView):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="Review New Members", style=discord.ButtonStyle.secondary, row=3)
+    @discord.ui.button(label="Review New Members", style=discord.ButtonStyle.secondary, row=2)
     async def review(self, interaction, button):
         rows = self.cog.db.execute(
-            "SELECT alliance_id,fid,nickname,kid,furnace_lv,power FROM pending_imports WHERE status='pending' ORDER BY discovered_at"
+            "SELECT alliance_id,fid,nickname,kid,furnace_lv,power FROM pending_imports "
+            "WHERE status='pending' ORDER BY discovered_at"
         ).fetchall()
         if not rows:
             await interaction.response.send_message("No pending discoveries.", ephemeral=True)
             return
         embed = discord.Embed(title="New Members Review", color=discord.Color.gold())
-        embed.description = "\n".join(f"**{r['nickname']}** — `{r['fid']}` · KID {r['kid']} · Alliance `{r['alliance_id']}`" for r in rows[:40])
-        await interaction.response.send_message(embed=embed, view=ReviewView(self.cog, interaction.user.id), ephemeral=True)
+        embed.description = "\n".join(
+            f"**{r['nickname']}** — `{r['fid']}` · KID {r['kid']} · Alliance `{r['alliance_id']}`"
+            for r in rows[:40]
+        )
+        await interaction.response.send_message(
+            embed=embed, view=ReviewView(self.cog, interaction.user.id), ephemeral=True
+        )
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
-    async def main_menu(self, interaction, button):
+    async def back(self, interaction, button):
         view = RosterHubPanel(self.cog, interaction.user.id)
         await safe_edit_message(interaction, embed=view.embed(), view=view, content=None)
+
 
 class RosterIntervalModal(discord.ui.Modal, title="Automatic Scan Interval"):
     hours = discord.ui.TextInput(label="Interval in hours (1–720)", default="12", max_length=3)
@@ -1257,8 +1199,7 @@ class TargetAllianceSelectView(GlobalAdminView):
                 discord.ChannelType.text,
                 discord.ChannelType.news,
                 discord.ChannelType.public_thread,
-                discord.ChannelType.private_thread,
-            ],
+                discord.ChannelType.private_thread,            ],
             min_values=1,
             max_values=1,
             row=1,
