@@ -599,7 +599,10 @@ class ThemeValues:
         color = kwargs.pop("color", None)
         if color is None:
             color = color_map.get(color_role, self.emColor1)
-        return discord.Embed(title=title, description=description, color=color, **kwargs)
+        embed = discord.Embed(title=title, description=description, color=color, **kwargs)
+        embed.set_author(name="KSA • Kingshot")
+        embed.set_footer(text="KSA • Kingshot Bot")
+        return embed
 
     def _hide_inaccessible_emojis(self, accessible_emoji_ids: set):
         for icon_name in ICON_NAMES:
