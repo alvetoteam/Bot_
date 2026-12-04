@@ -558,6 +558,32 @@ class AllianceRosterSync(commands.Cog):
             ) or "No alliances registered.",
             inline=False,
         )
+        embed.add_field(
+            name="Scan & Automation Controls",
+            value=(
+                "**Auto Register** — Turn automatic importing of newly discovered members on or off.\n"
+                "**Auto Remove** — Automatic removal is currently disabled (safe mode).\n"
+                "**Manual / Automatic** — Set saved alliances to manual scans or scheduled automatic scans. "
+                "Automatic mode also enables auto-import for that alliance.\n"
+                "**Sync Now** — Run a scan for the selected alliance, or all saved alliances if 'All' is selected.\n"
+                "**Set Interval** — Choose how often automatic scans run (1–720 hours; default 12)."
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Setup & Review",
+            value=(
+                "**Set API** — Configure the MightPulse base URL, API key, alliance endpoint, and member-list JSON path.\n"
+                "**Test API Connection** — Check that the API URL and authentication are working.\n"
+                "**New Scan** — Enter a Kingdom ID (KID), choose an alliance from that kingdom, then map it to a destination alliance in this bot. "
+                "Discovered members are queued for review.\n"
+                "**Set Report Channel** — Choose which channel receives scan reports for each saved alliance.\n"
+                "**Review New Members** — Review newly discovered members before importing them into the bot's Users database. "
+                "Use **Import All** to add pending members, or **Keep Without Importing** to retain the discoveries without adding them.\n"
+                "**Main Menu** — Return to the bot's main menu."
+            ),
+            inline=False,
+        )
         return embed
 
     async def run_scan(self, interaction, alliance_id=None):
