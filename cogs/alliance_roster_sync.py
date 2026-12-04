@@ -484,7 +484,6 @@ class AllianceRosterSync(commands.Cog):
             self.db.rollback()
             raise
         already_in_data = []
-        missing_from_data = []
         registered_players = []
         registration_failed = []
         imported = skipped = 0
