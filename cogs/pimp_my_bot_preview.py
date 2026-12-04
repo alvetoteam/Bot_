@@ -6,7 +6,8 @@ import logging
 
 from .pimp_my_bot import menu_timeout
 from .pimp_my_bot import (
-    theme, DEFAULT_EMOJI, check_interaction_user, build_divider
+    theme, DEFAULT_EMOJI, check_interaction_user, build_divider,
+    safe_theme_button_emoji_from_value
 )
 
 logger = logging.getLogger('bot')
@@ -37,10 +38,14 @@ class ThemePreviewView(discord.ui.View):
         """Build buttons based on current page state."""
         self.clear_items()
 
+        # Components must use the theme being previewed, not the currently active server theme.
+        self.session.load_theme_data()
+        theme_data = self.session.theme_data or {}
+
         # Row 0: Navigation
         prev_btn = discord.ui.Button(
             label="",
-            emoji=theme.prevIcon,
+            emoji=safe_theme_button_emoji_from_value(theme_data.get("prevIcon")),
             style=discord.ButtonStyle.secondary,
             custom_id="prev",
             disabled=self.current_page == 0,
@@ -61,7 +66,7 @@ class ThemePreviewView(discord.ui.View):
 
         next_btn = discord.ui.Button(
             label="",
-            emoji=theme.nextIcon,
+            emoji=safe_theme_button_emoji_from_value(theme_data.get("nextIcon")),
             style=discord.ButtonStyle.secondary,
             custom_id="next",
             disabled=self.current_page >= self.total_pages - 1,
@@ -74,7 +79,7 @@ class ThemePreviewView(discord.ui.View):
         back_label = "Back to Menu" if self.from_menu else "Back to Hub"
         back_btn = discord.ui.Button(
             label=back_label,
-            emoji=theme.backIcon,
+            emoji=safe_theme_button_emoji_from_value(theme_data.get("backIcon")),
             style=discord.ButtonStyle.secondary,
             custom_id="back",
             row=1
@@ -124,12 +129,20 @@ class ThemePreviewView(discord.ui.View):
         return divider1, divider2, divider3
 
     def _get_color(self, data, color_key='emColorString1') -> int:
-        """Get color as integer from theme data."""
-        color_str = data.get(color_key, '#3498DB')
+        """Get a safe RGB color from the theme being previewed."""
+        defaults = {
+            'emColorString1': 0x3498DB,
+            'emColorString2': 0xE74C3C,
+            'emColorString3': 0x2ECC71,
+            'emColorString4': 0xF1C40F,
+            'headerColor1': 0x1F77B4,
+            'headerColor2': 0x28A745,
+        }
         try:
-            return int(color_str.lstrip('#'), 16)
-        except ValueError:
-            return 0x3498DB
+            value = str(data.get(color_key) or '').strip().lstrip('#')
+            return int(value, 16) if len(value) == 6 else defaults.get(color_key, 0x3498DB)
+        except (TypeError, ValueError):
+            return defaults.get(color_key, 0x3498DB)
 
     def _get_icon(self, data, icon_key: str) -> str:
         """Get icon value with fallback for empty/missing values."""
@@ -152,13 +165,18 @@ class ThemePreviewView(discord.ui.View):
             self.build_member_info_preview,
             self.build_player_lookup_preview,
         ]
-        return builders[self.current_page]()
+        embed = builders[self.current_page]()
+        embed.set_author(name=f"{self.session.theme_name} • Theme Preview")
+        embed.set_footer(
+            text=f"KSA Theme Studio • {self.PAGE_TITLES[self.current_page]} • {self.current_page + 1}/{self.total_pages}"
+        )
+        return embed
 
     def build_settings_menu_preview(self) -> discord.Embed:
         """Settings menu preview - demonstrates menu/category icons."""
         data = self._get_theme_data()
         divider1, divider2, divider3 = self._get_dividers(data)
-        color = self._get_color(data)
+        color = self._get_color(data, 'headerColor1')
 
         # Get icons with fallback for empty values
         settings_icon = self._get_icon(data, 'settingsIcon')
@@ -194,14 +212,25 @@ class ThemePreviewView(discord.ui.View):
             ),
             color=color
         )
-        embed.set_footer(text=f"Preview: {self.PAGE_TITLES[self.current_page]} • Theme: {self.session.theme_name}")
+        embed.add_field(
+            name="Theme Color Palette",
+            value=(
+                f"**Primary:** `{data.get('emColorString1', '#3498DB')}`  •  "
+                f"**Secondary:** `{data.get('emColorString2', '#E74C3C')}`\n"
+                f"**Success:** `{data.get('emColorString3', '#2ECC71')}`  •  "
+                f"**Warning:** `{data.get('emColorString4', '#F1C40F')}`\n"
+                f"**Header 1:** `{data.get('headerColor1', '#1F77B4')}`  •  "
+                f"**Header 2:** `{data.get('headerColor2', '#28A745')}`"
+            ),
+            inline=False
+        )
         return embed
 
     def build_changes_preview(self) -> discord.Embed:
         """Changes preview - demonstrates Old/New icon pairs for tracking changes."""
         data = self._get_theme_data()
         divider1, divider2, divider3 = self._get_dividers(data)
-        color = self._get_color(data)
+        color = self._get_color(data, 'headerColor2')
 
         # Get icons with fallback for empty values
         level_icon = self._get_icon(data, 'levelIcon')
@@ -296,7 +325,7 @@ class ThemePreviewView(discord.ui.View):
         """
         data = self._get_theme_data()
         divider1, divider2, divider3 = self._get_dividers(data)
-        color = self._get_color(data)
+        color = self._get_color(data, 'headerColor1')
 
         # Get icons with fallback for empty values
         avatar_icon = self._get_icon(data, 'avatarIcon')
@@ -340,7 +369,7 @@ class ThemePreviewView(discord.ui.View):
         """
         data = self._get_theme_data()
         divider1, divider2, divider3 = self._get_dividers(data)
-        color = self._get_color(data)
+        color = self._get_color(data, 'headerColor2')
 
         # Get icons with fallback for empty values
         user_icon = self._get_icon(data, 'userIcon')
