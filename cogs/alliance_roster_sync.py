@@ -844,14 +844,16 @@ class RosterSetupPanel(GlobalAdminView):
 
     @discord.ui.button(label="Sync Now", style=discord.ButtonStyle.secondary, row=0)
     async def sync_now(self, interaction, button):
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        # Defer as a message update so the existing panel transitions in place.
+        await interaction.response.defer()
         try:
             await self.cog.test_api_connection()
             self.cog.set_setting("api_test_ok", 1)
+            hub = RosterHubPanel(self.cog, interaction.user.id)
             await interaction.edit_original_response(
                 content="✅ API connection successful. Opening Alliance Menu…",
-                embed=RosterHubPanel(self.cog, interaction.user.id).embed(),
-                view=RosterHubPanel(self.cog, interaction.user.id),
+                embed=hub.embed(),
+                view=hub,
             )
         except Exception as exc:
             self.cog.set_setting("api_test_ok", 0)
@@ -868,7 +870,8 @@ class RosterSetupPanel(GlobalAdminView):
 
     @discord.ui.button(label="Test API Connection", style=discord.ButtonStyle.danger, row=0)
     async def test_api(self, interaction, button):
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        # Update this panel in place when the test finishes.
+        await interaction.response.defer()
         try:
             await self.cog.test_api_connection()
             self.cog.set_setting("api_test_ok", 1)
