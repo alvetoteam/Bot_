@@ -314,7 +314,7 @@ def safe_theme_button_emoji(icon_name: str):
     value = str(getattr(theme, icon_name, "") or "").strip()
     fallback = DEFAULT_ICON_VALUES.get(icon_name, DEFAULT_EMOJI)
 
-    custom_match = re.fullmatch(r'<(a?):(\\w+):(\\d+)>', value)
+    custom_match = re.fullmatch(r'<(a?):(\w+):(\d+)>', value)
     if custom_match:
         return discord.PartialEmoji(
             name=custom_match.group(2),
@@ -327,7 +327,7 @@ def safe_theme_button_emoji(icon_name: str):
     emoji_presentation_symbols = {"➕", "➖", "➗", "➰", "➿"}
     if value and (
         any(ord(char) >= 0x1F000 for char in value)
-        or "\\ufe0f" in value
+        or "\ufe0f" in value
         or value in emoji_presentation_symbols
     ):
         return value
