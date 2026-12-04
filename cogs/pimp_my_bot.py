@@ -304,6 +304,37 @@ def cap_theme_options(theme_rows, pinned_names):
         return theme_rows
     return sorted(theme_rows, key=lambda row: row[0] not in pinned_names)[:25]
 
+def safe_theme_button_emoji(icon_name: str):
+    """Return a Discord-safe emoji for a theme button, falling back to the built-in icon.
+
+    Theme imports can contain arbitrary strings (including image URLs or Unicode
+    symbols that Discord does not accept as emoji). Never let one invalid theme
+    icon prevent the theme menu from being updated.
+    """
+    value = str(getattr(theme, icon_name, "") or "").strip()
+    fallback = DEFAULT_ICON_VALUES.get(icon_name, DEFAULT_EMOJI)
+
+    custom_match = re.fullmatch(r'<(a?):(\\w+):(\\d+)>', value)
+    if custom_match:
+        return discord.PartialEmoji(
+            name=custom_match.group(2),
+            id=int(custom_match.group(3)),
+            animated=bool(custom_match.group(1))
+        )
+
+    # Unicode emoji commonly use the supplementary emoji blocks or VS16.
+    # A few emoji-presentation symbols (such as ➕) do not need VS16.
+    emoji_presentation_symbols = {"➕", "➖", "➗", "➰", "➿"}
+    if value and (
+        any(ord(char) >= 0x1F000 for char in value)
+        or "\\ufe0f" in value
+        or value in emoji_presentation_symbols
+    ):
+        return value
+
+    logger.warning("Theme icon '%s' is not a valid button emoji; using the built-in fallback.", icon_name)
+    return fallback
+
 
 async def report_failed_click(interaction: discord.Interaction, where: str, error: Exception,
                               text: str = "That didn't work. The error was written to the bot log."):
@@ -1029,7 +1060,7 @@ class ThemeMenuView(discord.ui.View):
         # Row 1: Create - Edit - Import - Export
         create_btn = discord.ui.Button(
             label="Create",
-            emoji=theme.addIcon or None,
+            emoji=safe_theme_button_emoji("addIcon"),
             style=discord.ButtonStyle.success,
             custom_id="create_theme",
             row=1
@@ -1039,7 +1070,7 @@ class ThemeMenuView(discord.ui.View):
 
         edit_btn = discord.ui.Button(
             label="Edit",
-            emoji=theme.editListIcon or None,
+            emoji=safe_theme_button_emoji("editListIcon"),
             style=discord.ButtonStyle.primary,
             custom_id="edit_theme",
             row=1,
@@ -1050,7 +1081,7 @@ class ThemeMenuView(discord.ui.View):
 
         import_btn = discord.ui.Button(
             label="Import",
-            emoji=theme.importIcon or None,
+            emoji=safe_theme_button_emoji("importIcon"),
             style=discord.ButtonStyle.secondary,
             custom_id="import_theme",
             row=1
@@ -1060,7 +1091,7 @@ class ThemeMenuView(discord.ui.View):
 
         export_btn = discord.ui.Button(
             label="Export",
-            emoji=theme.exportIcon or None,
+            emoji=safe_theme_button_emoji("exportIcon"),
             style=discord.ButtonStyle.secondary,
             custom_id="export_theme",
             row=1,
@@ -1073,7 +1104,7 @@ class ThemeMenuView(discord.ui.View):
         if self.is_global_admin:
             set_default_btn = discord.ui.Button(
                 label="Set Default",
-                emoji=theme.starIcon or None,
+                emoji=safe_theme_button_emoji("starIcon"),
                 style=discord.ButtonStyle.primary,
                 custom_id="activate_theme",
                 row=2,
@@ -1086,7 +1117,7 @@ class ThemeMenuView(discord.ui.View):
         if is_server_active:
             revert_global_btn = discord.ui.Button(
                 label="Revert to Global",
-                emoji=theme.globeIcon or None,
+                emoji=safe_theme_button_emoji("globeIcon"),
                 style=discord.ButtonStyle.secondary,
                 custom_id="clear_server_theme",
                 row=2
@@ -1096,7 +1127,7 @@ class ThemeMenuView(discord.ui.View):
         else:
             set_server_btn = discord.ui.Button(
                 label="Apply to Server",
-                emoji=theme.checkIcon or None,
+                emoji=safe_theme_button_emoji("checkIcon"),
                 style=discord.ButtonStyle.primary,
                 custom_id="set_server_theme",
                 row=2
@@ -1106,7 +1137,7 @@ class ThemeMenuView(discord.ui.View):
 
         delete_btn = discord.ui.Button(
             label="Delete",
-            emoji=theme.trashIcon or None,
+            emoji=safe_theme_button_emoji("trashIcon"),
             style=discord.ButtonStyle.danger,
             custom_id="delete_theme",
             row=2,
@@ -1118,7 +1149,7 @@ class ThemeMenuView(discord.ui.View):
         # Row 3: Share Online (Coming Soon) - Main Menu
         share_btn = discord.ui.Button(
             label="Share Online (soon)",
-            emoji=theme.heartIcon or None,
+            emoji=safe_theme_button_emoji("heartIcon"),
             style=discord.ButtonStyle.secondary,
             custom_id="share_theme",
             row=3,
@@ -1129,7 +1160,7 @@ class ThemeMenuView(discord.ui.View):
 
         back_btn = discord.ui.Button(
             label="Main Menu",
-            emoji=theme.homeIcon or None,
+            emoji=safe_theme_button_emoji("homeIcon"),
             style=discord.ButtonStyle.secondary,
             custom_id="back_from_themes",
             row=3
