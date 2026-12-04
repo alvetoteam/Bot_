@@ -705,7 +705,11 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
 
 class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
     kid = discord.ui.TextInput(label="Kingdom ID (KID)", max_length=8)
-    tag = discord.ui.TextInput(label="Alliance Tag (e.g. ION)", max_length=20)
+    tag = discord.ui.TextInput(label="Alliance Tag (case-sensitive)", max_length=20)
+    alliance_name = discord.ui.TextInput(
+        label="Bot alliance name (only if KID has multiple alliances)",
+        required=False, max_length=100,
+    )
 
     def __init__(self, cog):
         super().__init__()
@@ -713,13 +717,18 @@ class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
 
     async def on_submit(self, interaction):
         kid = int_or_none(self.kid.value)
-        tag = str(self.tag.value).strip().upper()
-        if not kid or not tag:
-            await interaction.response.send_message("Enter a valid KID and alliance tag.", ephemeral=True)
+        # MightPulse alliance abbreviations are case-sensitive.
+        tag = str(self.tag.value).strip()
+        requested_name = str(self.alliance_name.value or "").strip()
+        if kid is None or kid <= 0 or not tag:
+            await interaction.response.send_message("Enter a valid positive KID and alliance tag.", ephemeral=True)
+            return
+        if interaction.guild is None or interaction.channel is None:
+            await interaction.response.send_message("Register alliances from a server channel, not a DM.", ephemeral=True)
             return
         with sqlite3.connect("db/alliance.sqlite", timeout=20) as conn:
             matches = conn.execute(
-                "SELECT alliance_id,name FROM alliance_list WHERE kid=?", (kid,)
+                "SELECT alliance_id,name FROM alliance_list WHERE kid=? ORDER BY name", (kid,)
             ).fetchall()
         if not matches:
             await interaction.response.send_message(
@@ -727,10 +736,18 @@ class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
                 ephemeral=True,
             )
             return
+        if requested_name:
+            matches = [row for row in matches if str(row[1]).strip().casefold() == requested_name.casefold()]
+            if not matches:
+                await interaction.response.send_message(
+                    f"No alliance named **{discord.utils.escape_markdown(requested_name)}** is configured under KID `{kid}`.",
+                    ephemeral=True,
+                )
+                return
         if len(matches) > 1:
+            names = ", ".join(str(row[1]) for row in matches[:10])
             await interaction.response.send_message(
-                f"More than one bot alliance is configured for KID `{kid}`. "
-                "The KID alone is ambiguous, so no roster registration was saved.",
+                f"More than one bot alliance uses KID `{kid}`. Enter the exact bot alliance name in the optional name field.\nConfigured: {names}",
                 ephemeral=True,
             )
             return
@@ -744,7 +761,7 @@ class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
         )
         self.cog.db.commit()
         await interaction.response.send_message(
-            f"Registered **{name}** using KID `{kid}` and tag **{tag}**. "
+            f"Registered **{name}** using KID `{kid}` and tag **{discord.utils.escape_markdown(tag)}**. "
             f"Reports will use {interaction.channel.mention} until you choose another channel.",
             ephemeral=True,
         )
@@ -814,25 +831,49 @@ class RosterChannelSelectView(discord.ui.View):
 
 
 class ReviewView(discord.ui.View):
-    def __init__(self,cog):
-        super().__init__(timeout=300); self.cog=cog
-    @discord.ui.button(label="Import All",style=discord.ButtonStyle.success)
-    async def import_all(self,interaction,button):
+    def __init__(self, cog):
+        super().__init__(timeout=300)
+        self.cog = cog
+
+    async def interaction_check(self, interaction):
+        if not await self.cog._admin(interaction):
+            await interaction.response.send_message("Administrator only.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Import All", style=discord.ButtonStyle.success)
+    async def import_all(self, interaction, button):
         await interaction.response.defer(ephemeral=True)
-        rows=self.cog.db.execute("SELECT * FROM pending_imports WHERE status='pending' ORDER BY discovered_at").fetchall()
-        imported=0; skipped=0
+        rows = self.cog.db.execute(
+            "SELECT * FROM pending_imports WHERE status='pending' ORDER BY discovered_at"
+        ).fetchall()
+        imported = skipped = 0
         for row in rows:
-            item={"fid":row["fid"],"nickname":row["nickname"],"kid":row["kid"],
-                  "furnace_lv":row["furnace_lv"],"power":row["power"]}
-            outcome=await self.cog._import_one(row["alliance_id"],item)
-            imported += outcome=="imported"
-            skipped += outcome!="imported"
-        await interaction.followup.send(f"Imported: **{imported}** · Skipped: **{skipped}**",ephemeral=True)
-    @discord.ui.button(label="Keep Without Importing",style=discord.ButtonStyle.secondary)
-    async def keep(self,interaction,button):
-        self.cog.db.execute("UPDATE pending_imports SET status='kept' WHERE status='pending'")
+            item = {
+                "fid": row["fid"], "nickname": row["nickname"], "kid": row["kid"],
+                "furnace_lv": row["furnace_lv"], "power": row["power"],
+            }
+            try:
+                outcome = await self.cog._import_one(row["alliance_id"], item)
+            except Exception:
+                log.exception("Manual roster import failed for player %s.", row["fid"])
+                outcome = "error"
+            imported += outcome == "imported"
+            skipped += outcome != "imported"
+        await interaction.followup.send(
+            f"Imported: **{imported}** · Skipped: **{skipped}**", ephemeral=True
+        )
+
+    @discord.ui.button(label="Keep Without Importing", style=discord.ButtonStyle.secondary)
+    async def keep(self, interaction, button):
+        self.cog.db.execute(
+            "UPDATE pending_imports SET status='kept' WHERE status='pending'"
+        )
         self.cog.db.commit()
-        await interaction.response.edit_message(content="Discoveries kept in Roster Sync; none were added to Users.",embed=None,view=None)
+        await interaction.response.edit_message(
+            content="Discoveries kept in Roster Sync; none were added to Users.",
+            embed=None, view=None,
+        )
 
 async def setup(bot):
     await bot.add_cog(AllianceRosterSync(bot))
