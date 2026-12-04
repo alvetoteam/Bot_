@@ -11,6 +11,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 import discord
@@ -153,77 +154,109 @@ class AllianceRosterSync(commands.Cog):
             return False
 
     async def _api_roster(self, kid: int, tag: str):
-        base = str(self.setting("base_url")).rstrip("/")
-        path = str(self.setting("alliance_path"))
-        url = base + path.format(kid=kid, tag=tag)
-        headers = {}
-        key = str(self.setting("api_key") or "")
-        header = str(self.setting("auth_header") or "Authorization")
+        """Fetch one complete, usable alliance snapshot from the configured API."""
+        base = str(self.setting("base_url") or "").strip().rstrip("/")
+        path = str(self.setting("alliance_path") or "").strip()
+        if not base or not path:
+            raise RuntimeError("Roster API base URL and endpoint must be configured.")
+        try:
+            endpoint = path.format(kid=int(kid), tag=quote(str(tag), safe=""))
+        except (KeyError, ValueError) as exc:
+            raise RuntimeError("Alliance endpoint must contain valid {kid} and {tag} placeholders.") from exc
+        url = base + "/" + endpoint.lstrip("/")
+        headers = {"Accept": "application/json"}
+        key = str(self.setting("api_key") or "").strip()
+        header = str(self.setting("auth_header") or "Authorization").strip()
         prefix = str(self.setting("auth_prefix") or "")
         if key:
             headers[header] = prefix + key
-        timeout = aiohttp.ClientTimeout(total=35)
+        timeout = aiohttp.ClientTimeout(total=75, connect=15, sock_read=65)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers=headers) as response:
                 body = await response.text()
-                if response.status != 200:
-                    raise RuntimeError(f"API HTTP {response.status}: {body[:250]}")
                 try:
-                    payload = json.loads(body)
+                    payload = json.loads(body) if body else {}
                 except json.JSONDecodeError as exc:
-                    raise RuntimeError("API response was not valid JSON.") from exc
+                    if response.status == 200:
+                        raise RuntimeError("API response was not valid JSON; snapshot was not changed.") from exc
+                    payload = {}
+                if response.status == 202 or (isinstance(payload, dict) and payload.get("pending") is True):
+                    retry = response.headers.get("Retry-After") or payload.get("retry_after")
+                    suffix = f" Retry after {retry} seconds." if retry else " Try the scan again shortly."
+                    raise RuntimeError("MightPulse is still looking up this alliance." + suffix)
+                if response.status == 429:
+                    retry = response.headers.get("Retry-After")
+                    suffix = f" Retry after {retry} seconds." if retry else ""
+                    raise RuntimeError("MightPulse rate limit reached." + suffix)
+                if response.status != 200:
+                    detail = ""
+                    if isinstance(payload, dict):
+                        detail = str(payload.get("error") or payload.get("message") or payload.get("detail") or "")
+                    if not detail:
+                        detail = body[:220]
+                    raise RuntimeError(f"API HTTP {response.status}: {detail or 'No error details returned.'}")
+                if not isinstance(payload, dict):
+                    raise RuntimeError("API response was not an object; snapshot was not changed.")
+                if payload.get("ok") is False:
+                    raise RuntimeError(str(payload.get("error") or payload.get("message") or "API rejected the request."))
 
-        if not isinstance(payload, dict):
-            raise RuntimeError("API response was not an object; snapshot was not changed.")
+        # The API normally exposes a top-level freshness flag. Compatible endpoints
+        # may instead expose separate info and roster freshness flags.
+        if payload.get("fresh") is False:
+            retry = payload.get("retry_after")
+            suffix = f" Retry after {retry} seconds." if retry else ""
+            raise RuntimeError("MightPulse returned stale alliance data; previous snapshot preserved." + suffix)
+        if payload.get("fresh") is not True:
+            def has_fresh_section(node, section):
+                if isinstance(node, dict):
+                    for key, value in node.items():
+                        lowered = str(key).lower()
+                        if lowered == section and isinstance(value, dict) and value.get("fresh") is True:
+                            return True
+                        if lowered in (f"{section}_fresh", f"{section}fresh") and value is True:
+                            return True
+                        if has_fresh_section(value, section):
+                            return True
+                elif isinstance(node, list):
+                    return any(has_fresh_section(value, section) for value in node)
+                return False
+            if not (has_fresh_section(payload, "info") and has_fresh_section(payload, "roster")):
+                raise RuntimeError("MightPulse did not confirm that both alliance info and roster data are fresh; previous snapshot preserved.")
 
-        alliance = payload.get("alliance")
-        members = payload.get("members")
+        alliance = get_path(payload, "alliance")
+        roster_path = str(self.setting("roster_path") or "members").strip()
+        members = get_path(payload, roster_path)
         if not isinstance(alliance, dict) or not isinstance(members, list):
-            raise RuntimeError("API response must contain alliance info and a members list; snapshot was not changed.")
-
-        # MightPulse can return info and roster independently from cache. Both
-        # sections must explicitly report fresh=true before we accept a snapshot.
-        def has_fresh_section(node, section):
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    lowered = str(key).lower()
-                    if lowered == section and isinstance(value, dict) and value.get("fresh") is True:
-                        return True
-                    if lowered in (f"{section}_fresh", f"{section}fresh") and value is True:
-                        return True
-                    if has_fresh_section(value, section):
-                        return True
-            elif isinstance(node, list):
-                return any(has_fresh_section(value, section) for value in node)
-            return False
-
-        if not has_fresh_section(payload, "info") or not has_fresh_section(payload, "roster"):
-            raise RuntimeError("MightPulse info/roster data is not confirmed fresh; previous snapshot preserved.")
-
+            raise RuntimeError(f"API response must contain alliance info and a member list at '{roster_path}'; snapshot was not changed.")
         fields = self.setting("fields")
-        result = []
-        seen = set()
+        if not isinstance(fields, dict):
+            fields = DEFAULTS["fields"]
+        result, seen = [], set()
         for raw in members:
             if not isinstance(raw, dict):
                 continue
-            # The alliance roster API identifies players by governor_id; older
-            # payloads may expose fid instead.
-            fid = int_or_none(raw.get("governor_id")) or int_or_none(raw.get("fid"))
+            configured_fid = get_path(raw, str(fields.get("fid") or "fid"))
+            fid = int_or_none(configured_fid) or int_or_none(raw.get("governor_id")) or int_or_none(raw.get("fid"))
             if not fid or fid in seen:
                 continue
             seen.add(fid)
+            name = get_path(raw, str(fields.get("name") or "nick_name"))
+            nickname = str(name or raw.get("nickname") or f"Player {fid}").strip()[:100]
+            avatar = get_path(raw, str(fields.get("avatar") or "avatar_url"))
+            if avatar is not None:
+                avatar = str(avatar).strip()[:500] or None
             result.append({
                 "fid": fid,
-                "nickname": str(raw.get(fields["name"]) or raw.get("nickname") or f"Player {fid}")[:100],
-                "kid": int_or_none(raw.get(fields["kid"])),
-                "power": int_or_none(raw.get(fields["power"])),
-                "furnace_lv": int_or_none(raw.get(fields["level"])),
-                "avatar_url": raw.get(fields["avatar"]),
-                "alliance_rank": str(raw.get(fields["rank"]) or "")[:60],
+                "nickname": nickname,
+                "kid": int_or_none(get_path(raw, str(fields.get("kid") or "kid"))),
+                "power": int_or_none(get_path(raw, str(fields.get("power") or "power"))),
+                "furnace_lv": int_or_none(get_path(raw, str(fields.get("level") or "town_center_level"))),
+                "avatar_url": avatar,
+                "alliance_rank": str(get_path(raw, str(fields.get("rank") or "alliance_rank")) or "")[:60],
                 "external_aid": str(alliance.get("aid") or ""),
             })
         if members and not result:
-            raise RuntimeError("Roster returned entries but none had a usable governor_id/FID; snapshot preserved.")
+            raise RuntimeError("Roster returned entries but none had a usable governor ID/FID; snapshot preserved.")
         return result
 
     def _alliance_info(self, alliance_id):
