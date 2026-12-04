@@ -973,7 +973,7 @@ class TargetAllianceSelectView(GlobalAdminView):
             await interaction.response.send_message("Choose the destination bot alliance first.", ephemeral=True)
             return
         channel = next(x for x in self.children if isinstance(x, discord.ui.ChannelSelect)).values[0]
-        if not callable(getattr(channel, "send", None)):
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             await interaction.response.send_message(
                 "This channel type cannot receive roster reports. Choose a text, announcement, or thread channel.",
                 ephemeral=True,
@@ -1094,7 +1094,7 @@ class RosterChannelSelectView(GlobalAdminView):
     async def select_channel(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
         channel = select.values[0]
-        if not callable(getattr(channel, "send", None)):
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             await interaction.response.send_message(
                 "This channel type cannot receive roster reports. Choose a text, announcement, or thread channel.",
                 ephemeral=True,
