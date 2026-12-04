@@ -559,28 +559,25 @@ class AllianceRosterSync(commands.Cog):
             inline=False,
         )
         embed.add_field(
-            name="Scan & Automation Controls",
+            name="Scan & Automation",
             value=(
-                "**Auto Register** — Turn automatic importing of newly discovered members on or off.\n"
-                "**Auto Remove** — Automatic removal is currently disabled (safe mode).\n"
-                "**Manual / Automatic** — Set saved alliances to manual scans or scheduled automatic scans. "
-                "Automatic mode also enables auto-import for that alliance.\n"
-                "**Sync Now** — Run a scan for the selected alliance, or all saved alliances if 'All' is selected.\n"
-                "**Set Interval** — Choose how often automatic scans run (1–720 hours; default 12)."
+                "**Auto Register** — Toggle automatic member imports.\n"
+                "**Auto Remove** — Disabled (safe mode).\n"
+                "**Manual / Automatic** — Choose manual or scheduled scans per alliance.\n"
+                "**Sync Now** — Scan the selected alliance or all alliances.\n"
+                "**Set Interval** — Set the automatic scan interval (1–720 hours)."
             ),
             inline=False,
         )
         embed.add_field(
             name="Setup & Review",
             value=(
-                "**Set API** — Configure the MightPulse base URL, API key, alliance endpoint, and member-list JSON path.\n"
-                "**Test API Connection** — Check that the API URL and authentication are working.\n"
-                "**New Scan** — Enter a Kingdom ID (KID), choose an alliance from that kingdom, then map it to a destination alliance in this bot. "
-                "Discovered members are queued for review.\n"
-                "**Set Report Channel** — Choose which channel receives scan reports for each saved alliance.\n"
-                "**Review New Members** — Review newly discovered members before importing them into the bot's Users database. "
-                "Use **Import All** to add pending members, or **Keep Without Importing** to retain the discoveries without adding them.\n"
-                "**Main Menu** — Return to the bot's main menu."
+                "**Set API** — Configure API details.\n"
+                "**Test API Connection** — Check API connectivity.\n"
+                "**New Scan** — Find an alliance and queue its members for review.\n"
+                "**Set Report Channel** — Choose where scan reports are sent.\n"
+                "**Review New Members** — Import or keep discovered members without importing.\n"
+                "**Main Menu** — Return to the main menu."
             ),
             inline=False,
         )
