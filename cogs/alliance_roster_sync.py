@@ -140,6 +140,10 @@ class AllianceRosterSync(commands.Cog):
              jdump("/v1/alliances/{kid}/{tag}?include=roster")),
         )
         self.db.execute("UPDATE settings SET value='0' WHERE key='auto_remove'")
+        self.db.execute(
+            "UPDATE settings SET value=? WHERE key='interval_hours' AND value=?",
+            (jdump(12), jdump(24)),
+        )
         self.db.commit()
 
     def setting(self, key):
@@ -454,27 +458,21 @@ class AllianceRosterSync(commands.Cog):
         ar = bool(self.setting("auto_register"))
         rm = bool(self.setting("auto_remove"))
         tags = self.db.execute(
-            "SELECT alliance_id,tag,kid,log_channel_id FROM alliance_tags ORDER BY alliance_id"
+            "SELECT alliance_id,tag,kid,log_channel_id,automatic,auto_register FROM alliance_tags ORDER BY alliance_id"
         ).fetchall()
         embed = discord.Embed(title="Alliance Roster Sync", color=discord.Color.blurple())
         embed.description = (
-            f"**Mode:** {mode.title()}  | **Interval:** {self.setting('interval_hours')}h\n"
-            f"**Auto Register:** {'🟢 ON' if ar else '🔴 OFF'}\n"
-            f"**Auto Remove:** {'🟢 ON' if rm else '🔴 OFF'}\n"
+            f"**Scan interval:** {self.setting('interval_hours')}h\n"
             f"**API:** {'Configured' if self.setting('api_key') and self.setting('base_url') else 'Not configured'}\n"
-            f"**Log channel:** <#{self.setting('log_channel_id')}>"
-            if self.setting("log_channel_id") else
-            f"**Mode:** {mode.title()}  | **Interval:** {self.setting('interval_hours')}h\n"
-            f"**Auto Register:** {'🟢 ON' if ar else '🔴 OFF'}\n"
-            f"**Auto Remove:** {'🟢 ON' if rm else '🔴 OFF'}\n"
-            f"**API:** {'Configured' if self.setting('api_key') and self.setting('base_url') else 'Not configured'}\n"
-            "**Log channel:** Not set"
+            "**Auto Remove:** OFF (safe mode)"
         )
         embed.add_field(
-            name="Registered Alliances",
+            name="Saved Scan Alliances",
             value="\n".join(
-                f"**{r['tag']}** · KID `{r['kid'] or '—'}` · Reports: "
-                + (f"<#{r['log_channel_id']}>" if r["log_channel_id"] else "current menu channel")
+                f"**{r['tag']}** · KID `{r['kid'] or '—'}` · "
+                f"{'🟢 Automatic' if r['automatic'] else '⚪ Manual'} · "
+                f"Auto-add: {'ON' if r['auto_register'] else 'OFF'} · Reports: "
+                + (f"<#{r['log_channel_id']}>" if r["log_channel_id"] else "channel not selected")
                 for r in tags
             ) or "No alliances registered.",
             inline=False,
