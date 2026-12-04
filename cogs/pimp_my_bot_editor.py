@@ -451,10 +451,10 @@ class ThemeEditorHub(discord.ui.View):
             else:
                 return "🟦"  # Default to blue
 
-        c1 = self.session.theme_data.get('emColorString1') or '#0000FF'
-        c2 = self.session.theme_data.get('emColorString2') or '#FF0000'
-        c3 = self.session.theme_data.get('emColorString3') or '#00FF00'
-        c4 = self.session.theme_data.get('emColorString4') or '#FFFF00'
+        c1 = self.session.theme_data.get('emColorString1') or '#3498DB'
+        c2 = self.session.theme_data.get('emColorString2') or '#E74C3C'
+        c3 = self.session.theme_data.get('emColorString3') or '#2ECC71'
+        c4 = self.session.theme_data.get('emColorString4') or '#F1C40F'
         h1 = self.session.theme_data.get('headerColor1') or '#1F77B4'
         h2 = self.session.theme_data.get('headerColor2') or '#28A745'
 
