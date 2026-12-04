@@ -92,7 +92,8 @@ class AllianceRosterSync(commands.Cog):
             key TEXT PRIMARY KEY, value TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS alliance_tags (
-            alliance_id INTEGER PRIMARY KEY, tag TEXT NOT NULL
+            alliance_id INTEGER PRIMARY KEY, tag TEXT NOT NULL,
+            kid INTEGER, log_channel_id INTEGER
         );
         CREATE TABLE IF NOT EXISTS roster_members (
             alliance_id INTEGER NOT NULL, fid INTEGER NOT NULL,
@@ -116,9 +117,15 @@ class AllianceRosterSync(commands.Cog):
             delete_at TEXT NOT NULL
         );
         """)
+        tag_columns = {row[1] for row in self.db.execute("PRAGMA table_info(alliance_tags)")}
+        if "kid" not in tag_columns:
+            self.db.execute("ALTER TABLE alliance_tags ADD COLUMN kid INTEGER")
+        if "log_channel_id" not in tag_columns:
+            self.db.execute("ALTER TABLE alliance_tags ADD COLUMN log_channel_id INTEGER")
         for key, value in DEFAULTS.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
                             (key, jdump(value)))
+        self.db.execute("UPDATE settings SET value='0' WHERE key='auto_remove'")
         self.db.commit()
 
     def setting(self, key):
@@ -302,8 +309,8 @@ class AllianceRosterSync(commands.Cog):
                 skipped += outcome != "imported"
         # Auto-remove deliberately remains fail-safe: never deletes from users.sqlite
         # until the membership relationship is checked against all monitored rosters.
-        if self.setting("auto_remove") and departed:
-            await self._auto_remove_departed(alliance_id, departed)
+        # Auto-remove is intentionally disabled until integrated with the bot's
+        # established transfer/removal workflow. Departures are report-only.
         return alliance_name, len(roster), len(old), added, departed, first, imported, skipped
 
     async def _auto_remove_departed(self, alliance_id, departed):
@@ -318,8 +325,11 @@ class AllianceRosterSync(commands.Cog):
             with sqlite3.connect("db/users.sqlite", timeout=30) as conn:
                 conn.execute("DELETE FROM users WHERE fid=? AND alliance=?", (fid, alliance_id))
 
-    async def _post_report(self, alliance_name, current, previous, added, departed, first):
-        channel_id = int(self.setting("log_channel_id") or 0)
+    async def _post_report(self, alliance_id, alliance_name, current, previous, added, departed, first):
+        row = self.db.execute(
+            "SELECT log_channel_id FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
+        ).fetchone()
+        channel_id = int((row["log_channel_id"] if row else 0) or self.setting("log_channel_id") or 0)
         channel = self.bot.get_channel(channel_id) if channel_id else None
         if channel is None:
             return
@@ -401,7 +411,7 @@ class AllianceRosterSync(commands.Cog):
                 try:
                     result = await self._scan_alliance(row["alliance_id"], row["tag"])
                     results.append(result)
-                    await self._post_report(*result[:5], result[5])
+                    await self._post_report(row["alliance_id"], *result[:5], result[5])
                 except Exception as exc:
                     log.exception("Roster scan failed for alliance %s", row["alliance_id"])
                     results.append((f"Alliance {row['alliance_id']}",0,0,[],[],False,0,0))
@@ -421,7 +431,7 @@ class AllianceRosterSync(commands.Cog):
             if last is None or utcnow() - last >= timedelta(hours=interval):
                 try:
                     result = await self._scan_alliance(row["alliance_id"],row["tag"])
-                    await self._post_report(*result[:5],result[5])
+                    await self._post_report(row["alliance_id"], *result[:5],result[5])
                 except Exception:
                     log.exception("Automatic roster scan failed for alliance %s", row["alliance_id"])
 
@@ -459,8 +469,9 @@ class RosterPanel(discord.ui.View):
     def refresh(self):
         self.auto_register.label = f"Auto Register: {'ON' if self.cog.setting('auto_register') else 'OFF'}"
         self.auto_register.style = discord.ButtonStyle.success if self.cog.setting("auto_register") else discord.ButtonStyle.danger
-        self.auto_remove.label = f"Auto Remove: {'ON' if self.cog.setting('auto_remove') else 'OFF'}"
-        self.auto_remove.style = discord.ButtonStyle.success if self.cog.setting("auto_remove") else discord.ButtonStyle.danger
+        self.auto_remove.label = "Auto Remove: OFF (safe mode)"
+        self.auto_remove.style = discord.ButtonStyle.secondary
+        self.auto_remove.disabled = True
 
     async def interaction_check(self, interaction):
         if not await self.cog._admin(interaction):
@@ -476,9 +487,10 @@ class RosterPanel(discord.ui.View):
 
     @discord.ui.button(label="Auto Remove", style=discord.ButtonStyle.danger, row=0)
     async def auto_remove(self, interaction, button):
-        self.cog.set_setting("auto_remove", 0 if self.cog.setting("auto_remove") else 1)
-        self.refresh()
-        await interaction.response.edit_message(embed=self.cog._panel_embed(), view=self)
+        await interaction.response.send_message(
+            "Auto-remove is disabled until it can use the bot's existing safe removal workflow.",
+            ephemeral=True,
+        )
 
     @discord.ui.button(label="Manual / Automatic", style=discord.ButtonStyle.secondary, row=1)
     async def mode(self, interaction, button):
@@ -498,9 +510,19 @@ class RosterPanel(discord.ui.View):
     async def tag(self, interaction, button):
         await interaction.response.send_modal(RosterTagModal(self.cog))
 
-    @discord.ui.button(label="Log Channel", style=discord.ButtonStyle.secondary, row=3)
+    @discord.ui.button(label="Set Report Channel", style=discord.ButtonStyle.secondary, row=3)
     async def channel(self, interaction, button):
-        await interaction.response.send_modal(RosterChannelModal(self.cog))
+        rows = self.cog.db.execute(
+            "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
+        ).fetchall()
+        if not rows:
+            await interaction.response.send_message("Register an alliance first.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Choose the alliance, then choose its report channel.",
+            view=RosterChannelSelectView(self.cog, rows),
+            ephemeral=True,
+        )
 
     @discord.ui.button(label="Review New Members", style=discord.ButtonStyle.secondary, row=3)
     async def review(self, interaction, button):
@@ -533,34 +555,115 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
         self.cog.set_setting("roster_path",str(self.roster_path.value))
         await interaction.response.send_message("Roster API settings saved. Check the endpoint and JSON path before the first scan.",ephemeral=True)
 
-class RosterTagModal(discord.ui.Modal,title="Alliance Tag"):
-    alliance_id=discord.ui.TextInput(label="Internal alliance ID",max_length=12)
-    tag=discord.ui.TextInput(label="External alliance tag (e.g. ION)",max_length=20)
-    def __init__(self,cog):
-        super().__init__(); self.cog=cog
-    async def on_submit(self,interaction):
-        aid=int_or_none(self.alliance_id.value)
-        tag=str(self.tag.value).strip().upper()
-        if not aid or not tag:
-            await interaction.response.send_message("Enter a valid internal alliance ID and tag.",ephemeral=True); return
-        info=self.cog._alliance_info(aid)
-        if not info:
-            await interaction.response.send_message("That internal alliance ID was not found.",ephemeral=True); return
-        self.cog.db.execute("INSERT INTO alliance_tags(alliance_id,tag) VALUES(?,?) ON CONFLICT(alliance_id) DO UPDATE SET tag=excluded.tag",(aid,tag))
-        self.cog.db.commit()
-        await interaction.response.send_message(f"Saved `{tag}` for **{info[1]}** (internal ID `{aid}`).",ephemeral=True)
+class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
+    kid = discord.ui.TextInput(label="Kingdom ID (KID)", max_length=8)
+    tag = discord.ui.TextInput(label="Alliance Tag (e.g. ION)", max_length=20)
 
-class RosterChannelModal(discord.ui.Modal,title="Roster Log Channel"):
-    channel_id=discord.ui.TextInput(label="Discord channel ID",max_length=24)
-    def __init__(self,cog):
-        super().__init__(); self.cog=cog
-    async def on_submit(self,interaction):
-        cid=int_or_none(self.channel_id.value)
-        channel=self.cog.bot.get_channel(cid) if cid else None
-        if not isinstance(channel,discord.TextChannel):
-            await interaction.response.send_message("Channel not found or not a text channel.",ephemeral=True); return
-        self.cog.set_setting("log_channel_id",cid)
-        await interaction.response.send_message(f"Log channel set to {channel.mention}.",ephemeral=True)
+    def __init__(self, cog):
+        super().__init__()
+        self.cog = cog
+
+    async def on_submit(self, interaction):
+        kid = int_or_none(self.kid.value)
+        tag = str(self.tag.value).strip().upper()
+        if not kid or not tag:
+            await interaction.response.send_message("Enter a valid KID and alliance tag.", ephemeral=True)
+            return
+        with sqlite3.connect("db/alliance.sqlite", timeout=20) as conn:
+            matches = conn.execute(
+                "SELECT alliance_id,name FROM alliance_list WHERE kid=?", (kid,)
+            ).fetchall()
+        if not matches:
+            await interaction.response.send_message(
+                f"No bot alliance is configured for KID `{kid}`. Add that alliance to the bot first.",
+                ephemeral=True,
+            )
+            return
+        if len(matches) > 1:
+            await interaction.response.send_message(
+                f"More than one bot alliance is configured for KID `{kid}`. "
+                "The KID alone is ambiguous, so no roster registration was saved.",
+                ephemeral=True,
+            )
+            return
+        aid, name = matches[0]
+        self.cog.db.execute(
+            """INSERT INTO alliance_tags(alliance_id,tag,kid,log_channel_id)
+               VALUES(?,?,?,?) ON CONFLICT(alliance_id) DO UPDATE SET
+               tag=excluded.tag,kid=excluded.kid,
+               log_channel_id=COALESCE(alliance_tags.log_channel_id,excluded.log_channel_id)""",
+            (aid, tag, kid, interaction.channel_id),
+        )
+        self.cog.db.commit()
+        await interaction.response.send_message(
+            f"Registered **{name}** using KID `{kid}` and tag **{tag}**. "
+            f"Reports will use {interaction.channel.mention} until you choose another channel.",
+            ephemeral=True,
+        )
+
+class RosterChannelSelectView(discord.ui.View):
+    def __init__(self, cog, rows):
+        super().__init__(timeout=180)
+        self.cog = cog
+        self.selected_alliance_id = int(rows[0]["alliance_id"])
+        options = [
+            discord.SelectOption(label=str(row["tag"])[:100], value=str(row["alliance_id"]))
+            for row in rows[:25]
+        ]
+        alliance_select = discord.ui.Select(
+            placeholder="Select alliance",
+            options=options,
+            row=0,
+        )
+        alliance_select.callback = self.select_alliance
+        self.add_item(alliance_select)
+        channel_select = discord.ui.ChannelSelect(
+            placeholder="Select report channel",
+            channel_types=[discord.ChannelType.text],
+            min_values=1,
+            max_values=1,
+            row=1,
+        )
+        channel_select.callback = self.select_channel
+        self.add_item(channel_select)
+
+    async def interaction_check(self, interaction):
+        if not await self.cog._admin(interaction):
+            await interaction.response.send_message("Administrator only.", ephemeral=True)
+            return False
+        return True
+
+    async def select_alliance(self, interaction):
+        select = next(item for item in self.children if isinstance(item, discord.ui.Select))
+        self.selected_alliance_id = int(select.values[0])
+        await interaction.response.send_message("Alliance selected. Now choose its report channel.", ephemeral=True)
+
+    async def select_channel(self, interaction):
+        select = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
+        channel = select.values[0]
+        if not isinstance(channel, discord.TextChannel):
+            await interaction.response.send_message("Choose a text channel.", ephemeral=True)
+            return
+        self.cog.db.execute(
+            "UPDATE alliance_tags SET log_channel_id=? WHERE alliance_id=?",
+            (channel.id, self.selected_alliance_id),
+        )
+        self.cog.db.commit()
+        await interaction.response.send_message(
+            f"Report channel for this alliance is now {channel.mention}.", ephemeral=True
+        )
+
+    @discord.ui.button(label="Use This Channel", style=discord.ButtonStyle.secondary, row=2)
+    async def use_current(self, interaction, button):
+        self.cog.db.execute(
+            "UPDATE alliance_tags SET log_channel_id=? WHERE alliance_id=?",
+            (interaction.channel_id, self.selected_alliance_id),
+        )
+        self.cog.db.commit()
+        await interaction.response.send_message(
+            "This channel is now the report channel for the selected alliance.", ephemeral=True
+        )
+
 
 class ReviewView(discord.ui.View):
     def __init__(self,cog):
