@@ -40,7 +40,7 @@ DEFAULTS = {
         "rank": "alliance_rank",
     },
     "mode": "manual",
-    "interval_hours": 24,
+    "interval_hours": 12,
     "auto_register": 0,
     "auto_remove": 0,
     "log_channel_id": 0,
@@ -94,7 +94,9 @@ class AllianceRosterSync(commands.Cog):
         );
         CREATE TABLE IF NOT EXISTS alliance_tags (
             alliance_id INTEGER PRIMARY KEY, tag TEXT NOT NULL,
-            kid INTEGER, log_channel_id INTEGER
+            kid INTEGER, log_channel_id INTEGER,
+            automatic INTEGER NOT NULL DEFAULT 0,
+            auto_register INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS roster_members (
             alliance_id INTEGER NOT NULL, fid INTEGER NOT NULL,
@@ -123,6 +125,10 @@ class AllianceRosterSync(commands.Cog):
             self.db.execute("ALTER TABLE alliance_tags ADD COLUMN kid INTEGER")
         if "log_channel_id" not in tag_columns:
             self.db.execute("ALTER TABLE alliance_tags ADD COLUMN log_channel_id INTEGER")
+        if "automatic" not in tag_columns:
+            self.db.execute("ALTER TABLE alliance_tags ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0")
+        if "auto_register" not in tag_columns:
+            self.db.execute("ALTER TABLE alliance_tags ADD COLUMN auto_register INTEGER NOT NULL DEFAULT 0")
         for key, value in DEFAULTS.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
                             (key, jdump(value)))
@@ -299,7 +305,7 @@ class AllianceRosterSync(commands.Cog):
         if db_kid is None:
             raise RuntimeError("This alliance has no KID configured in alliance_list.")
         registered = self.db.execute(
-            "SELECT kid,tag FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
+            "SELECT kid,tag,auto_register FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
         ).fetchone()
         if not registered:
             raise RuntimeError("This alliance is no longer registered for roster scanning.")
@@ -360,7 +366,7 @@ class AllianceRosterSync(commands.Cog):
             self.db.rollback()
             raise
         imported = skipped = 0
-        if self.setting("auto_register"):
+        if registered["auto_register"]:
             for p in added:
                 try:
                     outcome = await self._import_one(alliance_id, p)
@@ -509,10 +515,10 @@ class AllianceRosterSync(commands.Cog):
 
     @tasks.loop(minutes=5)
     async def auto_loop(self):
-        if self.setting("mode") != "automatic" or self._scan_lock.locked():
+        if self._scan_lock.locked():
             return
-        interval = max(1, min(720, int(self.setting("interval_hours") or 24)))
-        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags ORDER BY alliance_id").fetchall()
+        interval = max(1, min(720, int(self.setting("interval_hours") or 12)))
+        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id").fetchall()
         async with self._scan_lock:
             for row in rows:
                 aid = row["alliance_id"]
@@ -630,8 +636,10 @@ class RosterPanel(GlobalAdminView):
 
     @discord.ui.button(label="Manual / Automatic", style=discord.ButtonStyle.secondary, row=1)
     async def mode(self, interaction, button):
-        self.cog.set_setting("mode", "automatic" if self.cog.setting("mode") == "manual" else "manual")
-        await interaction.response.edit_message(embed=self.cog._panel_embed(), view=self)
+        await interaction.response.send_message(
+            "Choose which saved alliance(s) should use Manual or Automatic mode.",
+            view=RosterModeSelectView(self.cog, interaction.user.id), ephemeral=True,
+        )
 
     @discord.ui.button(label="Sync Now", style=discord.ButtonStyle.primary, row=1)
     async def sync_now(self, interaction, button):
@@ -677,7 +685,7 @@ class RosterPanel(GlobalAdminView):
         await interaction.response.send_message(embed=embed, view=ReviewView(self.cog, interaction.user.id), ephemeral=True)
 
 class RosterIntervalModal(discord.ui.Modal, title="Automatic Scan Interval"):
-    hours = discord.ui.TextInput(label="Interval in hours (1–720)", default="24", max_length=3)
+    hours = discord.ui.TextInput(label="Interval in hours (1–720)", default="12", max_length=3)
 
     def __init__(self, cog):
         super().__init__()
@@ -799,9 +807,68 @@ class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
         self.cog.db.commit()
         await interaction.response.send_message(
             f"Registered **{name}** using KID `{kid}` and tag **{discord.utils.escape_markdown(tag)}**. "
-            f"Reports will use {interaction.channel.mention} until you choose another channel.",
+            "Choose the report channel for this alliance from the dropdown below.",
+            view=RosterChannelSelectView(self.cog, [{"alliance_id": aid, "tag": tag}], interaction.user.id),
             ephemeral=True,
         )
+
+class RosterModeSelectView(GlobalAdminView):
+    """Per-alliance manual/automatic controls for saved roster scans."""
+    def __init__(self, cog, owner_id):
+        super().__init__(cog, owner_id)
+        self.cog = cog
+        self.selected = "all"
+        rows = self.cog.db.execute(
+            "SELECT alliance_id,tag,automatic FROM alliance_tags ORDER BY tag"
+        ).fetchall()
+        options = [discord.SelectOption(label="All saved alliances", value="all")]
+        options.extend(
+            discord.SelectOption(
+                label=str(row["tag"])[:100], value=str(row["alliance_id"]),
+                description="Automatic" if row["automatic"] else "Manual",
+            ) for row in rows[:24]
+        )
+        target = discord.ui.Select(placeholder="Choose one alliance or all", options=options, row=0)
+        target.callback = self.choose_target
+        self.add_item(target)
+        mode = discord.ui.Select(
+            placeholder="Choose Manual or Automatic",
+            options=[
+                discord.SelectOption(label="Manual", value="manual"),
+                discord.SelectOption(label="Automatic", value="automatic"),
+            ], row=1,
+        )
+        mode.callback = self.choose_mode
+        self.add_item(mode)
+
+    async def choose_target(self, interaction):
+        select = next(item for item in self.children
+                      if isinstance(item, discord.ui.Select) and item.row == 0)
+        self.selected = select.values[0]
+        await interaction.response.send_message(
+            "Target saved. Now choose Manual or Automatic.", ephemeral=True
+        )
+
+    async def choose_mode(self, interaction):
+        select = next(item for item in self.children
+                      if isinstance(item, discord.ui.Select) and item.row == 1)
+        automatic = 1 if select.values[0] == "automatic" else 0
+        if self.selected == "all":
+            self.cog.db.execute(
+                "UPDATE alliance_tags SET automatic=?, auto_register=?", (automatic, automatic)
+            )
+        else:
+            self.cog.db.execute(
+                "UPDATE alliance_tags SET automatic=?, auto_register=? WHERE alliance_id=?",
+                (automatic, automatic, int(self.selected)),
+            )
+        affected = self.cog.db.execute("SELECT changes()").fetchone()[0]
+        self.cog.db.commit()
+        label = "Automatic (12-hour scans and auto-import of new members)" if automatic else "Manual (no scheduled scans or auto-import)"
+        await interaction.response.send_message(
+            f"Updated **{affected}** saved alliance(s) to **{label}**.", ephemeral=True
+        )
+
 
 class RosterChannelSelectView(GlobalAdminView):
     def __init__(self, cog, rows, owner_id):
