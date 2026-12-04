@@ -163,7 +163,7 @@ class MainMenu(commands.Cog):
                 f"└ Updates, backups, and support\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
 
     async def show_main_menu(self, interaction: discord.Interaction):
@@ -304,7 +304,7 @@ class MainMenu(commands.Cog):
             embed = discord.Embed(
                 title=f"{theme.allianceIcon} Alliances",
                 description=description,
-                color=theme.emColor1,
+                color=theme.headerColor1,
             )
 
             view = AllianceManagementEntryView(self, alliances_with_counts, tier)
@@ -410,7 +410,7 @@ class MainMenu(commands.Cog):
                     f"└ Permanently remove this alliance and all related data\n"
                     f"{theme.lowerDivider}"
                 ),
-                color=theme.emColor1,
+                color=theme.headerColor1,
             )
 
             view = AllianceHubView(
@@ -497,7 +497,7 @@ class MainMenu(commands.Cog):
                     f"└ See every server the bot is in and make it leave one (Bot Owner only)\n"
                     f"{theme.lowerDivider}"
                 ),
-                color=theme.emColor1
+                color=theme.headerColor2
             )
 
             view = MaintenanceView(self, is_global, PermissionManager.is_owner(interaction.user.id))
@@ -1204,7 +1204,7 @@ class SelfRegistrationView(discord.ui.View):
                 f"_Per-alliance ID channels are configured in_ "
                 f"**Alliances → _alliance_ → Channel Setup**."
             ),
-            color=theme.emColor1,
+            color=theme.headerColor2,
         )
 
     def _add_toggle(self, label_prefix: str, emoji, enabled: bool, callback, row: int):
@@ -1420,7 +1420,7 @@ class AdminManagerView(discord.ui.View):
                 f"{counts[TIER_ALLIANCE]} Alliance\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor2,
         )
         if self.admins:
             total_pages = self._total_pages()
@@ -1679,7 +1679,7 @@ class AuditLogView(discord.ui.View):
         self.total = total
         embed = discord.Embed(
             title=f"{theme.infoIcon} Permission Audit Log",
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         if not rows:
             embed.description = "*No permission changes have been logged yet.*"
@@ -1824,7 +1824,7 @@ class AdminContextView(discord.ui.View):
                 f"**ID:** `{self.target_id}`\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         embed.add_field(
             name="Scope",
@@ -2092,7 +2092,7 @@ class AddAdminView(discord.ui.View):
                 f"{theme.lowerDivider}\n"
                 f"{_tier_blurb(self.staged_tier, alliance_count=len(self.staged_alliance_ids))}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         if PermissionManager.get_owner_id() is None and not PermissionManager.list_admins():
             embed.set_footer(text=f"No admins yet, so {self.target_name} will become the Bot Owner automatically.")
@@ -2343,7 +2343,7 @@ class RoleManagerView(discord.ui.View):
                 f"{counts[TIER_ALLIANCE]} Alliance\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         if self.grants:
             total_pages = self._total_pages()
@@ -2519,7 +2519,7 @@ class AddRoleView(discord.ui.View):
                 f"{_tier_blurb(self.staged_tier, alliance_count=len(self.staged_alliance_ids))}\n\n"
                 f"_Every member holding this role inherits the tier below._"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
 
     def _build(self):
@@ -2642,7 +2642,7 @@ class RoleContextView(discord.ui.View):
                 f"**Role:** <@&{self.role_id}> (`{self.role_id}`)\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1,
+            color=theme.headerColor1,
         )
         embed.add_field(
             name="Scope",
