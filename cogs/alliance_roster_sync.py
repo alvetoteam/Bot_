@@ -946,9 +946,19 @@ class TargetAllianceSelectView(GlobalAdminView):
         select = discord.ui.Select(placeholder="Choose destination bot alliance", options=options, row=0)
         select.callback = self.choose_target
         self.add_item(select)
-        # Let Discord show all channel types; only message-capable destinations are accepted below.
-        channel = discord.ui.ChannelSelect(placeholder="Choose report channel",
-                                            min_values=1, max_values=1, row=1)
+        # Restrict the picker to channels that can receive roster report messages.
+        channel = discord.ui.ChannelSelect(
+            placeholder="Choose report channel",
+            channel_types=[
+                discord.ChannelType.text,
+                discord.ChannelType.news,
+                discord.ChannelType.public_thread,
+                discord.ChannelType.private_thread,
+            ],
+            min_values=1,
+            max_values=1,
+            row=1,
+        )
         channel.callback = self.choose_channel
         self.add_item(channel)
         self.target_id = None
@@ -1063,6 +1073,12 @@ class RosterChannelSelectView(GlobalAdminView):
         self.add_item(alliance_select)
         channel_select = discord.ui.ChannelSelect(
             placeholder="Select report channel",
+            channel_types=[
+                discord.ChannelType.text,
+                discord.ChannelType.news,
+                discord.ChannelType.public_thread,
+                discord.ChannelType.private_thread,
+            ],
             min_values=1,
             max_values=1,
             row=1,
