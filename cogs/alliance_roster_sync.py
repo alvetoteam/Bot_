@@ -490,9 +490,9 @@ class AllianceRosterSync(commands.Cog):
                 missing_from_data.append(player)
         self.db.commit()
 
-        # The panel toggle enables immediate registration globally. Automatic
-        # alliance mode also retains its existing per-alliance auto-import behavior.
-        auto_register_enabled = bool(self.setting("auto_register")) or bool(registered["auto_register"])
+        # Auto Register is the single master switch for importing discovered players.
+        # Manual/Automatic controls scan scheduling only.
+        auto_register_enabled = bool(self.setting("auto_register"))
         if auto_register_enabled:
             for player in missing_from_data:
                 try:
@@ -564,7 +564,7 @@ class AllianceRosterSync(commands.Cog):
         if added:
             lines.extend(["", f"**ALREADY IN USER DATA ({len(already_in_data)})**"])
             lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in already_in_data[:70])
-            lines.extend(["", f"**MISSING FROM USER DATA ({len(missing_from_data)})**"])
+            lines.extend(["", f"**MISSING FROM USER DATA — NEEDS REGISTRATION ({len(missing_from_data)})**"])
             lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in missing_from_data[:70])
             if registered_players:
                 lines.extend(["", f"**AUTO-REGISTERED ({len(registered_players)})**"])
@@ -640,7 +640,7 @@ class AllianceRosterSync(commands.Cog):
         embed.add_field(
             name="Scan & Automation",
             value=(
-                "**Auto Register** — Toggle automatic member imports.\n"
+                "**Auto Register** — Toggle automatic imports for newly discovered members.\n"
                 "**Auto Remove** — Disabled (safe mode).\n"
                 "**Manual / Automatic** — Choose manual or scheduled scans per alliance.\n"
                 "**Sync Now** — Scan the selected alliance or all alliances.\n"
@@ -1114,16 +1114,16 @@ class RosterModeSelectView(GlobalAdminView):
         automatic = 1 if select.values[0] == "automatic" else 0
         if self.selected == "all":
             self.cog.db.execute(
-                "UPDATE alliance_tags SET automatic=?, auto_register=?", (automatic, automatic)
+                "UPDATE alliance_tags SET automatic=?", (automatic,)
             )
         else:
             self.cog.db.execute(
-                "UPDATE alliance_tags SET automatic=?, auto_register=? WHERE alliance_id=?",
-                (automatic, automatic, int(self.selected)),
+                "UPDATE alliance_tags SET automatic=? WHERE alliance_id=?",
+                (automatic, int(self.selected)),
             )
         affected = self.cog.db.execute("SELECT changes()").fetchone()[0]
         self.cog.db.commit()
-        label = "Automatic (12-hour scans and auto-import of new members)" if automatic else "Manual (no scheduled scans or auto-import)"
+        label = "Automatic (scheduled scans)" if automatic else "Manual (no scheduled scans)"
         await interaction.response.send_message(
             f"Updated **{affected}** saved alliance(s) to **{label}**.", ephemeral=True
         )
