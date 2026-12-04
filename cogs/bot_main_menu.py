@@ -736,6 +736,7 @@ class AllianceManagementEntryView(discord.ui.View):
             "alliance_entry_registration": is_global_or_above,
             "alliance_entry_member_states": is_global_or_above,
             "alliance_entry_player_sync": is_global_or_above,
+            "alliance_entry_roster_sync": is_global_or_above,
         }
         for child in self.children:
             if isinstance(child, discord.ui.Button):
@@ -882,6 +883,20 @@ class AllianceManagementEntryView(discord.ui.View):
             interaction, self.cog.bot, "AllianceApiSync",
             "show_player_sync",
             missing_label="Player Sync",
+        )
+
+    @discord.ui.button(
+        label="Auto Alliance Scan",
+        emoji=theme.retryIcon,
+        style=discord.ButtonStyle.primary,
+        custom_id="alliance_entry_roster_sync",
+        row=4,
+    )
+    async def roster_sync(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _route_to_cog(
+            interaction, self.cog.bot, "AllianceRosterSync",
+            "show_panel",
+            missing_label="Auto Alliance Scan",
         )
 
     @discord.ui.button(
