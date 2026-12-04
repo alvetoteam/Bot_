@@ -125,6 +125,13 @@ class AllianceRosterSync(commands.Cog):
         for key, value in DEFAULTS.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
                             (key, jdump(value)))
+        # Upgrade the previous incorrect roster-only endpoint without overwriting
+        # a custom endpoint configured by an administrator.
+        self.db.execute(
+            "UPDATE settings SET value=? WHERE key='alliance_path' AND value=?",
+            (jdump(DEFAULTS["alliance_path"]),
+             jdump("/v1/alliances/{kid}/{tag}?include=roster")),
+        )
         self.db.execute("UPDATE settings SET value='0' WHERE key='auto_remove'")
         self.db.commit()
 
