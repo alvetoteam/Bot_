@@ -771,6 +771,17 @@ class RosterPanel(GlobalAdminView):
         embed.description = "\n".join(f"**{r['nickname']}** — `{r['fid']}` · KID {r['kid']} · Alliance `{r['alliance_id']}`" for r in rows[:40])
         await interaction.response.send_message(embed=embed, view=ReviewView(self.cog, interaction.user.id), ephemeral=True)
 
+    @discord.ui.button(label="Main Menu", style=discord.ButtonStyle.secondary, row=3)
+    async def main_menu(self, interaction, button):
+        main_menu_cog = self.cog.bot.get_cog("MainMenu")
+        if main_menu_cog is None:
+            await interaction.response.send_message(
+                "Main Menu is currently unavailable. Please reopen the bot menu.",
+                ephemeral=True,
+            )
+            return
+        await main_menu_cog.show_main_menu(interaction)
+
 class RosterIntervalModal(discord.ui.Modal, title="Automatic Scan Interval"):
     hours = discord.ui.TextInput(label="Interval in hours (1–720)", default="12", max_length=3)
 
@@ -912,7 +923,8 @@ class TargetAllianceSelectView(GlobalAdminView):
         select = discord.ui.Select(placeholder="Choose destination bot alliance", options=options, row=0)
         select.callback = self.choose_target
         self.add_item(select)
-        channel = discord.ui.ChannelSelect(placeholder="Choose report channel", channel_types=[discord.ChannelType.text],
+        # Let Discord show all channel types; only message-capable destinations are accepted below.
+        channel = discord.ui.ChannelSelect(placeholder="Choose report channel",
                                             min_values=1, max_values=1, row=1)
         channel.callback = self.choose_channel
         self.add_item(channel)
@@ -928,6 +940,12 @@ class TargetAllianceSelectView(GlobalAdminView):
             await interaction.response.send_message("Choose the destination bot alliance first.", ephemeral=True)
             return
         channel = next(x for x in self.children if isinstance(x, discord.ui.ChannelSelect)).values[0]
+        if not callable(getattr(channel, "send", None)):
+            await interaction.response.send_message(
+                "This channel type cannot receive roster reports. Choose a text, announcement, or thread channel.",
+                ephemeral=True,
+            )
+            return
         source, target_id = self.source, self.target_id
         self.cog.db.execute(
             "INSERT INTO alliance_tags(alliance_id,tag,kid,log_channel_id) VALUES(?,?,?,?) "
@@ -1022,7 +1040,6 @@ class RosterChannelSelectView(GlobalAdminView):
         self.add_item(alliance_select)
         channel_select = discord.ui.ChannelSelect(
             placeholder="Select report channel",
-            channel_types=[discord.ChannelType.text],
             min_values=1,
             max_values=1,
             row=1,
@@ -1038,8 +1055,11 @@ class RosterChannelSelectView(GlobalAdminView):
     async def select_channel(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
         channel = select.values[0]
-        if not isinstance(channel, discord.TextChannel):
-            await interaction.response.send_message("Choose a text channel.", ephemeral=True)
+        if not callable(getattr(channel, "send", None)):
+            await interaction.response.send_message(
+                "This channel type cannot receive roster reports. Choose a text, announcement, or thread channel.",
+                ephemeral=True,
+            )
             return
         self.cog.db.execute(
             "UPDATE alliance_tags SET log_channel_id=? WHERE alliance_id=?",
