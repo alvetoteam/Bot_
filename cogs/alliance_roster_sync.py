@@ -421,6 +421,26 @@ class AllianceRosterSync(commands.Cog):
             )
         added = [] if first else [new[f] for f in sorted(new.keys() - old.keys())]
         departed = [] if first else [(fid, old[fid]) for fid in sorted(old.keys() - new.keys())]
+
+        # Compare newly discovered roster members with Player Sync's real users database.
+        user_data_fids = set()
+        if added:
+            users_db_path = "db/users.sqlite"
+            if not os.path.isfile(users_db_path):
+                raise RuntimeError("Player database db/users.sqlite was not found; roster snapshot was not changed.")
+            try:
+                with sqlite3.connect(users_db_path, timeout=30) as users_conn:
+                    for player in added:
+                        fid = int_or_none(player.get("fid"))
+                        if fid and users_conn.execute(
+                            "SELECT 1 FROM users WHERE fid=? LIMIT 1", (fid,)
+                        ).fetchone():
+                            user_data_fids.add(fid)
+            except sqlite3.Error as exc:
+                raise RuntimeError(
+                    f"Could not compare new members with Player Sync user data: {exc}"
+                ) from exc
+
         now = utcnow().isoformat(timespec="seconds")
         self.db.execute("BEGIN")
         try:
@@ -450,18 +470,57 @@ class AllianceRosterSync(commands.Cog):
         except Exception:
             self.db.rollback()
             raise
+        already_in_data = []
+        missing_from_data = []
+        registered_players = []
+        registration_failed = []
         imported = skipped = 0
-        if registered["auto_register"]:
-            for p in added:
+
+        for player in added:
+            fid = int_or_none(player.get("fid"))
+            if fid in user_data_fids:
+                player["_user_data_status"] = "already_in_data"
+                already_in_data.append(player)
+                self.db.execute(
+                    "UPDATE pending_imports SET status='already_exists' WHERE alliance_id=? AND fid=?",
+                    (alliance_id, fid),
+                )
+            else:
+                player["_user_data_status"] = "missing_from_data"
+                missing_from_data.append(player)
+        self.db.commit()
+
+        # The panel toggle enables immediate registration globally. Automatic
+        # alliance mode also retains its existing per-alliance auto-import behavior.
+        auto_register_enabled = bool(self.setting("auto_register")) or bool(registered["auto_register"])
+        if auto_register_enabled:
+            for player in missing_from_data:
                 try:
-                    outcome = await self._import_one(alliance_id, p)
+                    outcome = await self._import_one(alliance_id, player)
                 except Exception:
-                    log.exception("Auto-register failed for player %s in alliance %s", p["fid"], alliance_id)
+                    log.exception("Auto-register failed for player %s in alliance %s", player["fid"], alliance_id)
                     outcome = "error"
-                imported += outcome == "imported"
-                skipped += outcome != "imported"
+                if outcome == "imported":
+                    player["_registration_status"] = "registered"
+                    registered_players.append(player)
+                    imported += 1
+                elif outcome == "already-exists":
+                    player["_user_data_status"] = "already_in_data"
+                    player["_registration_status"] = "already_in_data"
+                    already_in_data.append(player)
+                    self.db.execute(
+                        "UPDATE pending_imports SET status='already_exists' WHERE alliance_id=? AND fid=?",
+                        (alliance_id, player["fid"]),
+                    )
+                    skipped += 1
+                else:
+                    player["_registration_status"] = str(outcome)
+                    registration_failed.append(player)
+                    skipped += 1
+            self.db.commit()
+
         # Departures are report-only. Auto-remove remains disabled until it is
-        # connected to the bot's established transfer/removal workflow.
+        # connected to the bot's established safe removal workflow.
         return alliance_name, len(roster), len(old), added, departed, first, imported, skipped
 
     async def _post_report(self, alliance_id, alliance_name, current, previous,
@@ -496,8 +555,28 @@ class AllianceRosterSync(commands.Cog):
             lines.append(f"**CURRENT MEMBERS ({current}/{previous})**")
             if not added and not departed:
                 lines.append("No changes.")
+
+        already_in_data = [p for p in added if p.get("_user_data_status") == "already_in_data"]
+        missing_from_data = [p for p in added if p.get("_user_data_status") == "missing_from_data"]
+        registered_players = [p for p in missing_from_data if p.get("_registration_status") == "registered"]
+        registration_failed = [p for p in missing_from_data if p.get("_registration_status") not in (None, "registered")]
+
+        if added:
+            lines.extend(["", f"**ALREADY IN USER DATA ({len(already_in_data)})**"])
+            lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in already_in_data[:70])
+            lines.extend(["", f"**MISSING FROM USER DATA ({len(missing_from_data)})**"])
+            lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in missing_from_data[:70])
+            if registered_players:
+                lines.extend(["", f"**AUTO-REGISTERED ({len(registered_players)})**"])
+                lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in registered_players[:70])
+            if registration_failed:
+                lines.extend(["", f"**REGISTRATION NEEDS ATTENTION ({len(registration_failed)})**"])
+                lines.extend(
+                    f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`) — {discord.utils.escape_markdown(str(p.get('_registration_status') or 'unknown'))}"
+                    for p in registration_failed[:70]
+                )
         if imported or skipped:
-            lines.extend(["", f"**Auto-register:** {imported} imported · {skipped} skipped"])
+            lines.extend(["", f"**Auto-register:** {imported} added · {skipped} not added"])
         chunks, buf = [], ""
         for line in lines:
             if len(buf) + len(line) + 1 > 1850 and buf:
