@@ -512,6 +512,12 @@ class ThemeValues:
         self.emColorString3 = "#00FF00"
         self.emColorString4 = "#FFFF00"
 
+        # Header accents are separate from the four semantic embed colors.
+        self.headerColor1 = 0x1F77B4
+        self.headerColor2 = 0x28A745
+        self.headerColorString1 = "#1F77B4"
+        self.headerColorString2 = "#28A745"
+
         # Divider defaults (20 chars to fit mobile with thumbnails)
         self.upperDivider = "━━━━━━━━━━━━━━━━━━━━"
         self.lowerDivider = "━━━━━━━━━━━━━━━━━━━━"
@@ -555,18 +561,45 @@ class ThemeValues:
         self.emColorString2 = theme_dict.get('emColorString2') or "#FF0000"
         self.emColorString3 = theme_dict.get('emColorString3') or "#00FF00"
         self.emColorString4 = theme_dict.get('emColorString4') or "#FFFF00"
+        self.headerColorString1 = theme_dict.get('headerColor1') or "#1F77B4"
+        self.headerColorString2 = theme_dict.get('headerColor2') or "#28A745"
 
-        # Convert color strings to integers (with fallback for malformed values)
+        # Convert all theme colors safely. Invalid imported values fall back
+        # to stable defaults instead of breaking an embed response.
         def parse_color(color_str: str, default: int) -> int:
             try:
-                return int(color_str.lstrip('#'), 16)
-            except ValueError:
+                value = str(color_str).strip().lstrip('#')
+                if len(value) != 6:
+                    return default
+                return int(value, 16)
+            except (TypeError, ValueError):
                 return default
 
         self.emColor1 = parse_color(self.emColorString1, 0x0000FF)
         self.emColor2 = parse_color(self.emColorString2, 0xFF0000)
         self.emColor3 = parse_color(self.emColorString3, 0x00FF00)
         self.emColor4 = parse_color(self.emColorString4, 0xFFFF00)
+        self.headerColor1 = parse_color(self.headerColorString1, 0x1F77B4)
+        self.headerColor2 = parse_color(self.headerColorString2, 0x28A745)
+
+    def create_embed(self, *, title=None, description=None, color_role="primary", **kwargs):
+        """Create an embed using this theme's semantic color palette.
+
+        Discord only exposes one accent color per rich embed, so header accents
+        are used as dedicated embed colors rather than pretending to recolor text.
+        """
+        color_map = {
+            "primary": self.emColor1,
+            "secondary": self.emColor2,
+            "success": self.emColor3,
+            "warning": self.emColor4,
+            "header1": self.headerColor1,
+            "header2": self.headerColor2,
+        }
+        color = kwargs.pop("color", None)
+        if color is None:
+            color = color_map.get(color_role, self.emColor1)
+        return discord.Embed(title=title, description=description, color=color, **kwargs)
 
     def _hide_inaccessible_emojis(self, accessible_emoji_ids: set):
         for icon_name in ICON_NAMES:
@@ -1005,8 +1038,10 @@ class ThemeMenuView(discord.ui.View):
                 f"- The original default theme can be edited but not deleted.\n"
                 f"{theme.lowerDivider}"
             ),
-            color=theme.emColor1
+            color=theme.headerColor1
         )
+        embed.set_author(name="KSA • Theme Studio")
+        embed.set_footer(text="Theme Studio • Customize the look of your server")
 
         # Status info
         embed.add_field(name="Global Active", value=global_active, inline=True)
@@ -1385,7 +1420,7 @@ class ThemeMenuView(discord.ui.View):
         embed = discord.Embed(
             title=f"{theme.warnIcon} Confirm Delete",
             description=f"Are you sure you want to delete **{self.selected_theme}**?\n\nThis action cannot be undone.",
-            color=discord.Color.red()
+            color=theme.emColor4
         )
         await interaction.response.edit_message(embed=embed, view=confirm_view)
 
@@ -2191,7 +2226,7 @@ class PaginationView(discord.ui.View):
                 f"  • An image attachment\n"
                 f"  • A direct image URL"
             ),
-            color=theme.emColor2
+            color=theme.emColor4
         )
 
         await interaction.response.send_message(embed=embed, view=edit_view, ephemeral=True)
