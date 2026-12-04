@@ -313,17 +313,6 @@ class AllianceRosterSync(commands.Cog):
         # established transfer/removal workflow. Departures are report-only.
         return alliance_name, len(roster), len(old), added, departed, first, imported, skipped
 
-    async def _auto_remove_departed(self, alliance_id, departed):
-        monitored = [r[0] for r in self.db.execute("SELECT alliance_id FROM alliance_tags").fetchall()]
-        for fid, _name in departed:
-            still_monitored = self.db.execute(
-                f"SELECT 1 FROM roster_members WHERE fid=? AND alliance_id IN ({','.join('?'*len(monitored))}) LIMIT 1",
-                [fid, *monitored]).fetchone() if monitored else None
-            if still_monitored:
-                continue
-            # Delete only when user row still belongs to the alliance being scanned.
-            with sqlite3.connect("db/users.sqlite", timeout=30) as conn:
-                conn.execute("DELETE FROM users WHERE fid=? AND alliance=?", (fid, alliance_id))
 
     async def _post_report(self, alliance_id, alliance_name, current, previous, added, departed, first):
         row = self.db.execute(
@@ -540,19 +529,16 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
     base_url = discord.ui.TextInput(label="Base URL", default="https://api.mightpulse.com", max_length=200)
     api_key = discord.ui.TextInput(label="API Key", required=False, style=discord.TextStyle.short, max_length=300)
     path = discord.ui.TextInput(label="Alliance endpoint path", default="/v1/alliances/{kid}/{tag}?include=roster", max_length=300)
-    roster_path = discord.ui.TextInput(label="Roster JSON path", default="roster", max_length=100)
     def __init__(self,cog):
         super().__init__()
         self.cog=cog
         self.base_url.default=self.cog.setting("base_url")
         self.api_key.default=self.cog.setting("api_key")
         self.path.default=self.cog.setting("alliance_path")
-        self.roster_path.default=self.cog.setting("roster_path")
     async def on_submit(self,interaction):
         self.cog.set_setting("base_url",str(self.base_url.value).rstrip("/"))
         self.cog.set_setting("api_key",str(self.api_key.value))
         self.cog.set_setting("alliance_path",str(self.path.value))
-        self.cog.set_setting("roster_path",str(self.roster_path.value))
         await interaction.response.send_message("Roster API settings saved. Check the endpoint and JSON path before the first scan.",ephemeral=True)
 
 class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
