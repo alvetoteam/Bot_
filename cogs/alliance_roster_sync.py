@@ -18,6 +18,7 @@ import discord
 from discord.ext import commands, tasks
 
 from .permission_handler import PermissionManager
+from .pimp_my_bot import GlobalAdminView, require_global_admin, safe_edit_message, report_failed_click
 from .alliance import resolve_alliance_kid, kingdom_lock_reason
 
 log = logging.getLogger("alliance.roster")
@@ -438,18 +439,17 @@ class AllianceRosterSync(commands.Cog):
                 return
 
     async def show_panel(self, interaction: discord.Interaction):
-        """Entry point used by the existing Alliance Management menu."""
-        if not await self._admin(interaction):
-            await interaction.response.send_message(
-                "Only authorized administrators can manage Auto Alliance Scan.",
-                ephemeral=True,
-            )
+        """Open the panel through the same global-admin and safe-response flow as Player Sync."""
+        if not await require_global_admin(
+            interaction, "Only global administrators can manage Auto Alliance Scan."
+        ):
             return
-        await interaction.response.send_message(
-            embed=self._panel_embed(),
-            view=RosterPanel(self),
-            ephemeral=True,
-        )
+        try:
+            view = RosterPanel(self, interaction.user.id)
+            await view.show(interaction)
+        except Exception as exc:
+            log.exception("Could not open the Auto Alliance Scan panel.")
+            await report_failed_click(interaction, "Auto Alliance Scan panel", exc)
 
     def _panel_embed(self):
         mode = self.setting("mode")
@@ -579,9 +579,9 @@ class AllianceRosterSync(commands.Cog):
         self.cleanup_loop.cancel()
         self.db.close()
 
-class RosterPanel(discord.ui.View):
-    def __init__(self, cog):
-        super().__init__(timeout=300)
+class RosterPanel(GlobalAdminView):
+    def __init__(self, cog, owner_id):
+        super().__init__(cog, owner_id)
         self.cog = cog
         self.selected_alliance_id = None
         rows = self.cog.db.execute(
@@ -601,6 +601,11 @@ class RosterPanel(discord.ui.View):
         self.add_item(alliance_select)
         self.refresh()
 
+    async def show(self, interaction):
+        await safe_edit_message(
+            interaction, embed=self.cog._panel_embed(), view=self, content=None
+        )
+
     async def select_alliance(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.Select))
         value = select.values[0]
@@ -615,12 +620,6 @@ class RosterPanel(discord.ui.View):
         self.auto_remove.label = "Auto Remove: OFF (safe mode)"
         self.auto_remove.style = discord.ButtonStyle.secondary
         self.auto_remove.disabled = True
-
-    async def interaction_check(self, interaction):
-        if not await self.cog._admin(interaction):
-            await interaction.response.send_message("Administrator only.", ephemeral=True)
-            return False
-        return True
 
     @discord.ui.button(label="Auto Register", style=discord.ButtonStyle.danger, row=0)
     async def auto_register(self, interaction, button):
@@ -667,7 +666,7 @@ class RosterPanel(discord.ui.View):
             return
         await interaction.response.send_message(
             "Choose the alliance, then choose its report channel.",
-            view=RosterChannelSelectView(self.cog, rows),
+            view=RosterChannelSelectView(self.cog, rows, interaction.user.id),
             ephemeral=True,
         )
 
@@ -681,7 +680,7 @@ class RosterPanel(discord.ui.View):
             return
         embed = discord.Embed(title="New Members Review", color=discord.Color.gold())
         embed.description = "\n".join(f"**{r['nickname']}** — `{r['fid']}` · KID {r['kid']} · Alliance `{r['alliance_id']}`" for r in rows[:40])
-        await interaction.response.send_message(embed=embed, view=ReviewView(self.cog), ephemeral=True)
+        await interaction.response.send_message(embed=embed, view=ReviewView(self.cog, interaction.user.id), ephemeral=True)
 
 class RosterIntervalModal(discord.ui.Modal, title="Automatic Scan Interval"):
     hours = discord.ui.TextInput(label="Interval in hours (1–720)", default="24", max_length=3)
@@ -810,9 +809,9 @@ class RosterTagModal(discord.ui.Modal, title="Register Alliance Roster"):
             ephemeral=True,
         )
 
-class RosterChannelSelectView(discord.ui.View):
-    def __init__(self, cog, rows):
-        super().__init__(timeout=180)
+class RosterChannelSelectView(GlobalAdminView):
+    def __init__(self, cog, rows, owner_id):
+        super().__init__(cog, owner_id)
         self.cog = cog
         self.selected_alliance_id = int(rows[0]["alliance_id"])
         options = [
@@ -835,12 +834,6 @@ class RosterChannelSelectView(discord.ui.View):
         )
         channel_select.callback = self.select_channel
         self.add_item(channel_select)
-
-    async def interaction_check(self, interaction):
-        if not await self.cog._admin(interaction):
-            await interaction.response.send_message("Administrator only.", ephemeral=True)
-            return False
-        return True
 
     async def select_alliance(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.Select))
@@ -874,16 +867,10 @@ class RosterChannelSelectView(discord.ui.View):
         )
 
 
-class ReviewView(discord.ui.View):
-    def __init__(self, cog):
-        super().__init__(timeout=300)
+class ReviewView(GlobalAdminView):
+    def __init__(self, cog, owner_id):
+        super().__init__(cog, owner_id)
         self.cog = cog
-
-    async def interaction_check(self, interaction):
-        if not await self.cog._admin(interaction):
-            await interaction.response.send_message("Administrator only.", ephemeral=True)
-            return False
-        return True
 
     @discord.ui.button(label="Import All", style=discord.ButtonStyle.success)
     async def import_all(self, interaction, button):
