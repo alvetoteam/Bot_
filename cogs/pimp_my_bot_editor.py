@@ -38,7 +38,10 @@ def build_session_embed(session, *, color_role="header1", **kwargs) -> discord.E
     }
     color_key, fallback = roles.get(color_role, roles["header1"])
     color = kwargs.pop("color", _parse_hex_color(data.get(color_key), fallback))
-    return discord.Embed(color=color, **kwargs)
+    embed = discord.Embed(color=color, **kwargs)
+    embed.set_author(name=f"{session.theme_name} • KSA Theme Studio")
+    embed.set_footer(text="KSA Theme Studio • Theme changes are saved as you edit")
+    return embed
 
 
 def format_emoji_for_display(value: str) -> str:
