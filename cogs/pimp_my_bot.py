@@ -310,7 +310,7 @@ def safe_theme_button_emoji_from_value(value: str):
     custom_match = re.fullmatch(r'<(a?):(\w+):(\d+)>', value)
     if custom_match:
         emoji_id = int(custom_match.group(3))
-        if emoji_id in theme._accessible_emoji_ids:
+        if emoji_id in (theme._accessible_emoji_ids() or set()):
             return discord.PartialEmoji(
                 name=custom_match.group(2),
                 id=emoji_id,
@@ -1744,7 +1744,7 @@ class DeleteThemeView(discord.ui.View):
             delete_button = discord.ui.Button(
                 label="Delete Theme",
                 style=discord.ButtonStyle.secondary,
-                emoji=theme.trashIcon
+                emoji=safe_theme_button_emoji("trashIcon")
             )
             delete_button.callback = self.delete_callback
             self.add_item(delete_button)
@@ -1917,7 +1917,7 @@ class EditEmojiChoiceView(discord.ui.View):
         url_button = discord.ui.Button(
             label="Enter URL",
             style=discord.ButtonStyle.primary,
-            emoji=theme.exportIcon
+            emoji=safe_theme_button_emoji("exportIcon")
         )
         url_button.callback = self.url_callback
         self.add_item(url_button)
