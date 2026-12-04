@@ -1545,10 +1545,10 @@ class ThemeMenuView(discord.ui.View):
 
             # Export colors
             export_data["colors"] = {
-                "emColorString1": theme_dict.get('emColorString1', '#0000FF'),
-                "emColorString2": theme_dict.get('emColorString2', '#FF0000'),
-                "emColorString3": theme_dict.get('emColorString3', '#00FF00'),
-                "emColorString4": theme_dict.get('emColorString4', '#FFFF00'),
+                "emColorString1": theme_dict.get('emColorString1', '#3498DB'),
+                "emColorString2": theme_dict.get('emColorString2', '#E74C3C'),
+                "emColorString3": theme_dict.get('emColorString3', '#2ECC71'),
+                "emColorString4": theme_dict.get('emColorString4', '#F1C40F'),
                 "headerColor1": theme_dict.get('headerColor1', '#1F77B4'),
                 "headerColor2": theme_dict.get('headerColor2', '#28A745')
             }
@@ -2501,10 +2501,10 @@ class Theme(commands.Cog):
                 }
 
             colors = {
-                "emColorString1": theme_dict.get('emColorString1', '#0000FF'),
-                "emColorString2": theme_dict.get('emColorString2', '#FF0000'),
-                "emColorString3": theme_dict.get('emColorString3', '#00FF00'),
-                "emColorString4": theme_dict.get('emColorString4', '#FFFF00'),
+                "emColorString1": theme_dict.get('emColorString1', '#3498DB'),
+                "emColorString2": theme_dict.get('emColorString2', '#E74C3C'),
+                "emColorString3": theme_dict.get('emColorString3', '#2ECC71'),
+                "emColorString4": theme_dict.get('emColorString4', '#F1C40F'),
                 "headerColor1": theme_dict.get('headerColor1', '#1F77B4'),
                 "headerColor2": theme_dict.get('headerColor2', '#28A745')
             }
@@ -2934,10 +2934,10 @@ class Theme(commands.Cog):
                 'dividerEmojiPattern2': theme_dict.get('dividerPattern2') or "━",
                 'dividerEmojiEnd2': theme_dict.get('dividerEnd2') or "━",
                 'dividerLength2': theme_dict.get('dividerLength2') or 20,
-                'emColorString1': theme_dict.get('emColorString1') or "#0000FF",
-                'emColorString2': theme_dict.get('emColorString2') or "#FF0000",
-                'emColorString3': theme_dict.get('emColorString3') or "#00FF00",
-                'emColorString4': theme_dict.get('emColorString4') or "#FFFF00",
+                'emColorString1': theme_dict.get('emColorString1') or "#3498DB",
+                'emColorString2': theme_dict.get('emColorString2') or "#E74C3C",
+                'emColorString3': theme_dict.get('emColorString3') or "#2ECC71",
+                'emColorString4': theme_dict.get('emColorString4') or "#F1C40F",
                 'headerColor1': theme_dict.get('headerColor1') or "#1F77B4",
                 'headerColor2': theme_dict.get('headerColor2') or "#28A745",
             })
@@ -2985,7 +2985,7 @@ class Theme(commands.Cog):
             "dividerEmojiStart1 = ━", "dividerEmojiPattern1 = ━", "dividerEmojiEnd1 = ━",
             "dividerLength1 = 9", "dividerEmojiStart2 = ━", "dividerEmojiPattern2 = ━",
             "dividerEmojiEnd2 = ━", "dividerLength2 = 9",
-            "emColorString1 = #0000FF", "emColorString2 = #FF0000", "emColorString3 = #00FF00", "emColorString4 = #FFFF00",
+            "emColorString1 = #3498DB", "emColorString2 = #E74C3C", "emColorString3 = #2ECC71", "emColorString4 = #F1C40F",
             "headerColor1 = #FFFFFF", "headerColor2 = #FFFFFF",
         ])
 
@@ -3256,10 +3256,10 @@ class Theme(commands.Cog):
                 }
 
             export_data["colors"] = {
-                "emColorString1": theme_dict.get('emColorString1', '#0000FF'),
-                "emColorString2": theme_dict.get('emColorString2', '#FF0000'),
-                "emColorString3": theme_dict.get('emColorString3', '#00FF00'),
-                "emColorString4": theme_dict.get('emColorString4', '#FFFF00'),
+                "emColorString1": theme_dict.get('emColorString1', '#3498DB'),
+                "emColorString2": theme_dict.get('emColorString2', '#E74C3C'),
+                "emColorString3": theme_dict.get('emColorString3', '#2ECC71'),
+                "emColorString4": theme_dict.get('emColorString4', '#F1C40F'),
                 "headerColor1": theme_dict.get('headerColor1', '#1F77B4'),
                 "headerColor2": theme_dict.get('headerColor2', '#28A745')
             }
