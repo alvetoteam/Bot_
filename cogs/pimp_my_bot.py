@@ -501,16 +501,16 @@ class ThemeValues:
             setattr(self, icon_name, DEFAULT_EMOJI)
 
         # Color defaults (as integers for discord.Color)
-        self.emColor1 = 0x0000FF  # blue
-        self.emColor2 = 0xFF0000  # red
-        self.emColor3 = 0x00FF00  # green
-        self.emColor4 = 0xFFFF00  # yellow
+        self.emColor1 = 0x3498DB  # primary blue
+        self.emColor2 = 0xE74C3C  # secondary red
+        self.emColor3 = 0x2ECC71  # success green
+        self.emColor4 = 0xF1C40F  # warning gold
 
         # Color strings (for display/editing)
-        self.emColorString1 = "#0000FF"
-        self.emColorString2 = "#FF0000"
-        self.emColorString3 = "#00FF00"
-        self.emColorString4 = "#FFFF00"
+        self.emColorString1 = "#3498DB"
+        self.emColorString2 = "#E74C3C"
+        self.emColorString3 = "#2ECC71"
+        self.emColorString4 = "#F1C40F"
 
         # Header accents are separate from the four semantic embed colors.
         self.headerColor1 = 0x1F77B4
@@ -557,10 +557,10 @@ class ThemeValues:
         self.middleDivider = f"`{divider3}`" if theme_dict.get('dividerCodeBlock3') else divider3
 
         # Apply colors by name
-        self.emColorString1 = theme_dict.get('emColorString1') or "#0000FF"
-        self.emColorString2 = theme_dict.get('emColorString2') or "#FF0000"
-        self.emColorString3 = theme_dict.get('emColorString3') or "#00FF00"
-        self.emColorString4 = theme_dict.get('emColorString4') or "#FFFF00"
+        self.emColorString1 = theme_dict.get('emColorString1') or "#3498DB"
+        self.emColorString2 = theme_dict.get('emColorString2') or "#E74C3C"
+        self.emColorString3 = theme_dict.get('emColorString3') or "#2ECC71"
+        self.emColorString4 = theme_dict.get('emColorString4') or "#F1C40F"
         self.headerColorString1 = theme_dict.get('headerColor1') or "#1F77B4"
         self.headerColorString2 = theme_dict.get('headerColor2') or "#28A745"
 
@@ -575,10 +575,10 @@ class ThemeValues:
             except (TypeError, ValueError):
                 return default
 
-        self.emColor1 = parse_color(self.emColorString1, 0x0000FF)
-        self.emColor2 = parse_color(self.emColorString2, 0xFF0000)
-        self.emColor3 = parse_color(self.emColorString3, 0x00FF00)
-        self.emColor4 = parse_color(self.emColorString4, 0xFFFF00)
+        self.emColor1 = parse_color(self.emColorString1, 0x3498DB)
+        self.emColor2 = parse_color(self.emColorString2, 0xE74C3C)
+        self.emColor3 = parse_color(self.emColorString3, 0x2ECC71)
+        self.emColor4 = parse_color(self.emColorString4, 0xF1C40F)
         self.headerColor1 = parse_color(self.headerColorString1, 0x1F77B4)
         self.headerColor2 = parse_color(self.headerColorString2, 0x28A745)
 
