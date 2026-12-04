@@ -183,7 +183,8 @@ class AllianceRosterSync(commands.Cog):
                         raise RuntimeError("API response was not valid JSON; snapshot was not changed.") from exc
                     payload = {}
                 if response.status == 202 or (isinstance(payload, dict) and payload.get("pending") is True):
-                    retry = response.headers.get("Retry-After") or payload.get("retry_after")
+                    body_retry = payload.get("retry_after") if isinstance(payload, dict) else None
+                    retry = response.headers.get("Retry-After") or body_retry
                     suffix = f" Retry after {retry} seconds." if retry else " Try the scan again shortly."
                     raise RuntimeError("MightPulse is still looking up this alliance." + suffix)
                 if response.status == 429:
