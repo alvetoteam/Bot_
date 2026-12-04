@@ -361,20 +361,25 @@ class AllianceRosterSync(commands.Cog):
             return "kingdom-check-unavailable"
         if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
             return "kingdom-mismatch"
-        now = utcnow().isoformat(timespec="seconds")
-        # Match the existing users table used by Player Sync. In particular,
-        # power_updated_at is not a column in this bot's users table.
+        # Users is the source of truth: insert only a genuinely new FID.
+        # Existing rows are never updated, replaced, or deleted by roster sync.
         with sqlite3.connect("db/users.sqlite", timeout=30) as conn:
-            exists = conn.execute("SELECT 1 FROM users WHERE fid=?", (fid,)).fetchone()
-            if exists:
-                return "already-exists"
-            conn.execute("""
-                INSERT INTO users (fid,nickname,furnace_lv,kid,stove_lv_content,alliance,
-                                   power,avatar_url,api_synced_at)
-                VALUES (?,?,?,?,NULL,?,?,?,?)
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+            required = {"fid", "nickname", "furnace_lv", "kid", "stove_lv_content", "alliance"}
+            if not required.issubset(columns):
+                raise RuntimeError("Users database schema does not match Player Sync; no user record was changed.")
+            cursor = conn.execute("""
+                INSERT OR IGNORE INTO users
+                    (fid,nickname,furnace_lv,kid,stove_lv_content,alliance)
+                VALUES (?,?,?,?,NULL,?)
             """, (fid, str(item.get("nickname") or f"Player {fid}")[:100],
                   int_or_none(item.get("furnace_lv")) or 0, int_or_none(item.get("kid")),
-                  alliance_id, int_or_none(item.get("power")), item.get("avatar_url"), now))
+                  alliance_id))
+            if cursor.rowcount != 1:
+                conn.rollback()
+                return "already-exists"
+            conn.commit()
         self.db.execute(
             "UPDATE pending_imports SET status='imported' WHERE alliance_id=? AND fid=?",
             (alliance_id, fid),
@@ -422,24 +427,34 @@ class AllianceRosterSync(commands.Cog):
         added = [] if first else [new[f] for f in sorted(new.keys() - old.keys())]
         departed = [] if first else [(fid, old[fid]) for fid in sorted(old.keys() - new.keys())]
 
-        # Compare newly discovered roster members with Player Sync's real users database.
+        # Read-only comparison of every current roster member against Users.
+        users_db_path = "db/users.sqlite"
+        if not os.path.isfile(users_db_path):
+            raise RuntimeError("Player database db/users.sqlite was not found; roster snapshot was not changed.")
+        roster_fids = [int_or_none(player.get("fid")) for player in roster]
+        roster_fids = [fid for fid in roster_fids if fid]
         user_data_fids = set()
-        if added:
-            users_db_path = "db/users.sqlite"
-            if not os.path.isfile(users_db_path):
-                raise RuntimeError("Player database db/users.sqlite was not found; roster snapshot was not changed.")
-            try:
-                with sqlite3.connect(users_db_path, timeout=30) as users_conn:
-                    for player in added:
-                        fid = int_or_none(player.get("fid"))
-                        if fid and users_conn.execute(
-                            "SELECT 1 FROM users WHERE fid=? LIMIT 1", (fid,)
-                        ).fetchone():
-                            user_data_fids.add(fid)
-            except sqlite3.Error as exc:
-                raise RuntimeError(
-                    f"Could not compare new members with Player Sync user data: {exc}"
-                ) from exc
+        try:
+            with sqlite3.connect(users_db_path, timeout=30) as users_conn:
+                for offset in range(0, len(roster_fids), 800):
+                    batch = roster_fids[offset:offset + 800]
+                    if batch:
+                        placeholders = ",".join("?" for _ in batch)
+                        rows = users_conn.execute(
+                            f"SELECT fid FROM users WHERE fid IN ({placeholders})", batch
+                        ).fetchall()
+                        user_data_fids.update(int(row[0]) for row in rows)
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"Could not compare alliance roster with Player Sync user data: {exc}") from exc
+        missing_from_data = [
+            player for player in roster
+            if int_or_none(player.get("fid")) not in user_data_fids
+        ]
+        for player in roster:
+            player["_user_data_status"] = (
+                "already_in_data" if int_or_none(player.get("fid")) in user_data_fids
+                else "missing_from_data"
+            )
 
         now = utcnow().isoformat(timespec="seconds")
         self.db.execute("BEGIN")
@@ -458,13 +473,11 @@ class AllianceRosterSync(commands.Cog):
             VALUES(?,?,?,1) ON CONFLICT(alliance_id) DO UPDATE SET
             last_success=excluded.last_success,last_count=excluded.last_count,baseline_done=1
             """, (alliance_id,now,len(roster)))
-            for p in added:
+            for p in missing_from_data:
                 self.db.execute("""
-                INSERT INTO pending_imports(alliance_id,fid,nickname,kid,furnace_lv,power,discovered_at,status)
+                INSERT OR IGNORE INTO pending_imports
+                    (alliance_id,fid,nickname,kid,furnace_lv,power,discovered_at,status)
                 VALUES(?,?,?,?,?,?,?,'pending')
-                ON CONFLICT(alliance_id,fid) DO UPDATE SET
-                nickname=excluded.nickname,kid=excluded.kid,
-                furnace_lv=excluded.furnace_lv,power=excluded.power
                 """, (alliance_id,p["fid"],p["nickname"],p["kid"],p["furnace_lv"],p["power"],now))
             self.db.commit()
         except Exception:
@@ -477,17 +490,8 @@ class AllianceRosterSync(commands.Cog):
         imported = skipped = 0
 
         for player in added:
-            fid = int_or_none(player.get("fid"))
-            if fid in user_data_fids:
-                player["_user_data_status"] = "already_in_data"
+            if int_or_none(player.get("fid")) in user_data_fids:
                 already_in_data.append(player)
-                self.db.execute(
-                    "UPDATE pending_imports SET status='already_exists' WHERE alliance_id=? AND fid=?",
-                    (alliance_id, fid),
-                )
-            else:
-                player["_user_data_status"] = "missing_from_data"
-                missing_from_data.append(player)
         self.db.commit()
 
         # Auto Register is the single master switch for importing discovered players.
@@ -521,10 +525,11 @@ class AllianceRosterSync(commands.Cog):
 
         # Departures are report-only. Auto-remove remains disabled until it is
         # connected to the bot's established safe removal workflow.
-        return alliance_name, len(roster), len(old), added, departed, first, imported, skipped
+        return alliance_name, len(roster), len(old), added, departed, first, imported, skipped, missing_from_data
 
     async def _post_report(self, alliance_id, alliance_name, current, previous,
-                           added, departed, first, imported=0, skipped=0):
+                           added, departed, first, imported=0, skipped=0,
+                           missing_from_data=None):
         row = self.db.execute(
             "SELECT log_channel_id FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
         ).fetchone()
@@ -557,14 +562,15 @@ class AllianceRosterSync(commands.Cog):
                 lines.append("No changes.")
 
         already_in_data = [p for p in added if p.get("_user_data_status") == "already_in_data"]
-        missing_from_data = [p for p in added if p.get("_user_data_status") == "missing_from_data"]
+        missing_from_data = list(missing_from_data or [])
         registered_players = [p for p in missing_from_data if p.get("_registration_status") == "registered"]
         registration_failed = [p for p in missing_from_data if p.get("_registration_status") not in (None, "registered")]
 
-        if added:
-            lines.extend(["", f"**ALREADY IN USER DATA ({len(already_in_data)})**"])
+        if added and already_in_data:
+            lines.extend(["", f"**ALREADY IN USER DATA (new to roster: {len(already_in_data)})**"])
             lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in already_in_data[:70])
-            lines.extend(["", f"**MISSING FROM USER DATA — NEEDS REGISTRATION ({len(missing_from_data)})**"])
+        if missing_from_data:
+            lines.extend(["", f"**MISSING FROM USER DATA ({len(missing_from_data)})**"])
             lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in missing_from_data[:70])
             if registered_players:
                 lines.extend(["", f"**AUTO-REGISTERED ({len(registered_players)})**"])
@@ -676,23 +682,31 @@ class AllianceRosterSync(commands.Cog):
                 return
             successful = 0
             failures = []
-            for row in rows:
+            progress_message = await interaction.followup.send(
+                f"Starting roster sync for **{len(rows)}** alliance(s)…",
+                ephemeral=True, wait=True,
+            )
+            for index, row in enumerate(rows, start=1):
                 aid = row["alliance_id"]
+                await progress_message.edit(
+                    content=f"🔄 Syncing alliance **{row['tag']}** ({index}/{len(rows)})…"
+                )
                 try:
                     result = await self._scan_alliance(aid, row["tag"])
                     successful += 1
                     try:
-                        await self._post_report(aid, *result[:5], result[5], result[6], result[7])
+                        await self._post_report(
+                            aid, *result[:5], result[5], result[6], result[7], result[8]
+                        )
                     except Exception:
-                        # Report delivery must not turn a successful data scan into a failed scan.
                         log.exception("Roster data saved, but report delivery failed for alliance %s.", aid)
                 except Exception as exc:
                     log.exception("Roster scan failed for alliance %s", aid)
                     failures.append(f"Alliance {aid}: {str(exc)[:220]}")
-            summary = f"Roster scan finished. Successful scans: **{successful}/{len(rows)}**."
+            summary = f"Roster sync finished. Successful scans: **{successful}/{len(rows)}**."
             if failures:
                 summary += "\n" + "\n".join(f"⚠️ {failure}" for failure in failures[:8])
-            await interaction.followup.send(summary[:1900], ephemeral=True)
+            await progress_message.edit(content=summary[:1900])
 
     @tasks.loop(minutes=5)
     async def auto_loop(self):
@@ -712,7 +726,7 @@ class AllianceRosterSync(commands.Cog):
                         continue
                     result = await self._scan_alliance(aid, row["tag"])
                     try:
-                        await self._post_report(aid, *result[:5], result[5], result[6], result[7])
+                        await self._post_report(aid, *result[:5], result[5], result[6], result[7], result[8])
                     except Exception:
                         log.exception("Automatic roster report delivery failed for alliance %s.", aid)
                 except Exception:
