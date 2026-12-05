@@ -1823,10 +1823,7 @@ async def apply_removals(cog, candidates):
     removed. An alliance that would lose more than AUTO_REMOVE_MAX_SHARE of its roster keeps
     every member; they are flagged wrong-kingdom instead, so a bad API run cannot empty a roster."""
     by_alliance = {}
-    roster_sync = cog.bot.get_cog("AllianceRosterSync")
     for alliance_id, fid, nickname in candidates:
-        if roster_sync is not None and roster_sync.manages_absence(alliance_id, fid):
-            continue
         by_alliance.setdefault(alliance_id, []).append((fid, nickname))
 
     def _roster_size(alliance_id):
@@ -1930,7 +1927,7 @@ async def post_removal_summary(cog, removals):
 
 
 async def claim_giftcode_rewards_wos(cog, player_id, giftcode, *, skip_cache: bool = False,
-                                     removal_collector=None, api_checks=None, alliance_id=None):
+                                     removal_collector=None, api_checks=None):
     """Redeem `giftcode` for `player_id` via the Kingshot Gift Code API.
 
     By default we short-circuit on a cached prior result so we don't
@@ -1976,9 +1973,6 @@ async def claim_giftcode_rewards_wos(cog, player_id, giftcode, *, skip_cache: bo
 
         cog.logger.info(f"GiftOps: Redeeming '{giftcode}' for ID {player_id} (kingdom {kid})")
         await await_rate_limit(cog)  # shared per-IP budget: every path waits it out
-        roster_sync = cog.bot.get_cog("AllianceRosterSync")
-        if roster_sync is not None and roster_sync.gifts_blocked(player_id, alliance_id):
-            return "ROSTER_ABSENT"
         status = await redeem_giftcode_once(cog, player_id, giftcode, kid, session)
 
         # No re-probing here: it would stall the queue 25+ min per member, so
@@ -2785,8 +2779,7 @@ async def use_giftcode_for_alliance(cog, alliance_id, giftcode, process=None):
             try:
                 await asyncio.sleep(random.uniform(MEMBER_PROCESS_DELAY * 0.7, MEMBER_PROCESS_DELAY * 1.3))
                 response_status = await claim_giftcode_rewards_wos(
-                    cog, fid, giftcode, removal_collector=removals, api_checks=api_checks,
-                    alliance_id=alliance_id)
+                    cog, fid, giftcode, removal_collector=removals, api_checks=api_checks)
             except Exception as claim_err:
                 cog.logger.exception(f"GiftOps: Unexpected error during claim for {fid}: {claim_err}")
                 response_status = "ERROR"
@@ -2923,11 +2916,6 @@ async def use_giftcode_for_alliance(cog, alliance_id, giftcode, process=None):
                 mark_processed = True
                 fail_reason = "Wrong kingdom on file"
                 error_summary["STATE_MISMATCH"] = error_summary.get("STATE_MISMATCH", 0) + 1
-            elif response_status == "ROSTER_ABSENT":
-                add_to_failed = True
-                mark_processed = True
-                fail_reason = "Alliance roster eligibility expired"
-                error_summary["ROSTER_ABSENT"] = error_summary.get("ROSTER_ABSENT", 0) + 1
             elif response_status == "NO_STATE":
                 add_to_failed = True
                 mark_processed = True

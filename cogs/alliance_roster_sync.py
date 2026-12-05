@@ -395,30 +395,6 @@ class AllianceRosterSync(commands.Cog):
         self.db.commit()
         return "imported"
 
-    def manages_absence(self, alliance_id, fid):
-        return self.db.execute("""
-            SELECT 1 FROM roster_absences a JOIN alliance_tags t USING (alliance_id)
-            WHERE a.alliance_id=? AND a.fid=? AND t.grace_hours IS NOT NULL
-        """, (alliance_id, fid)).fetchone() is not None
-
-    def gifts_blocked(self, fid, alliance_id=None):
-        with sqlite3.connect("db/users.sqlite", timeout=5) as users:
-            user = users.execute("SELECT alliance FROM users WHERE fid=?", (fid,)).fetchone()
-        current = int_or_none(user[0]) if user else None
-        if alliance_id is not None and current != int_or_none(alliance_id):
-            return True
-        if current is None:
-            return self.db.execute(
-                "SELECT 1 FROM roster_absences WHERE fid=? LIMIT 1", (fid,)
-            ).fetchone() is not None
-        row = self.db.execute("""
-            SELECT a.missing_since, t.grace_hours
-            FROM roster_absences a JOIN alliance_tags t USING (alliance_id)
-            WHERE a.alliance_id=? AND a.fid=? AND t.grace_hours IS NOT NULL
-        """, (current, fid)).fetchone()
-        return bool(row and utcnow() >= datetime.fromisoformat(row["missing_since"])
-                    + timedelta(hours=row["grace_hours"]))
-
     def _apply_due_removals(self, alliance_id):
         policy = self.db.execute(
             "SELECT grace_hours,removal_action FROM alliance_tags WHERE alliance_id=?",
