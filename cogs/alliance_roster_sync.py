@@ -46,6 +46,13 @@ DEFAULTS = {
     "api_test_ok": 0,
     "log_channel_id": 0,
 }
+def mark_selected(select):
+    value = select.values[0]
+    for option in select.options:
+        option.default = option.value == value
+    return next(option.label for option in select.options if option.default)
+
+
 def utcnow():
     return datetime.now(timezone.utc)
 
@@ -1082,6 +1089,7 @@ class RosterSyncSelectView(GlobalAdminView):
 
     async def choose(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.Select))
+        mark_selected(select)
         value = select.values[0]
         self.selected_alliance_id = None if value == "all" else int(value)
         await interaction.response.edit_message(
@@ -1252,7 +1260,9 @@ class RosterSettingsView(GlobalAdminView):
         if not row:
             await interaction.response.edit_message(content="This alliance is no longer saved.")
             return
+        name = mark_selected(self.target)
         await interaction.response.send_modal(RosterPolicyModal(self.cog, row))
+        await interaction.edit_original_response(content=f"Selected alliance: **{name}**", view=self)
 
     @discord.ui.button(label="Previous", row=1)
     async def previous(self, interaction, button):
@@ -1279,6 +1289,7 @@ class RosterPolicyModal(discord.ui.Modal, title="Alliance Settings"):
 
     def __init__(self, cog, row):
         super().__init__()
+        self.title = f"Alliance Settings · {row['tag']}"[:45]
         self.cog, self.row = cog, row
         self.hours.default = str(row["interval_hours"] or cog.setting("interval_hours"))
         self.auto_add.default = "on" if row["auto_register"] else "off"
@@ -1310,7 +1321,7 @@ class RosterPolicyModal(discord.ui.Modal, title="Alliance Settings"):
         self.cog.db.commit()
         view = RosterManagementPanel(self.cog, interaction.user.id)
         await interaction.response.edit_message(
-            content="Alliance settings saved." if changed else "The alliance link changed. Reopen settings.",
+            content=f"Settings saved for **{self.row['tag']}**." if changed else "The alliance link changed. Reopen settings.",
             embed=view.embed(), view=view,
         )
 
@@ -1417,13 +1428,14 @@ class ExternalAllianceSelectView(GlobalAdminView):
     async def choose(self, interaction):
         select = next(x for x in self.children if isinstance(x, discord.ui.Select))
         source = self.alliances[int(select.values[0])]
-        await interaction.response.defer()
+        name = mark_selected(select)
+        await interaction.response.edit_message(content=f"Selected **{name}**. Loading roster…", view=self)
         try:
             roster = await self.cog._api_roster(source["kid"], source["tag"])
             with sqlite3.connect("db/alliance.sqlite", timeout=20) as conn:
                 targets = conn.execute("SELECT alliance_id,name,kid FROM alliance_list WHERE kid=? ORDER BY name", (source["kid"],)).fetchall()
             if not targets:
-                await interaction.edit_original_response(content=f"Roster loaded ({len(roster)} members), but no destination bot alliances are configured for KID {source['kid']}.")
+                await interaction.edit_original_response(content=f"Selected **{name}** · {len(roster)} members. No bot alliances are configured for KID {source['kid']}.", view=self)
                 return
             await interaction.edit_original_response(
                 content=f"Selected {source['name']} [{source['tag']}] · {len(roster)} members found. Choose the destination alliance.",
@@ -1467,7 +1479,10 @@ class TargetAllianceSelectView(GlobalAdminView):
     async def choose_target(self, interaction):
         select = next(x for x in self.children if isinstance(x, discord.ui.Select))
         self.target_id = int(select.values[0])
-        await interaction.response.edit_message(content="Destination selected. Now choose the report channel.")
+        name = mark_selected(select)
+        await interaction.response.edit_message(
+            content=f"Selected **{self.source['tag']}** → **{name}**. Choose the report channel.", view=self
+        )
 
     async def choose_channel(self, interaction):
         if not self.target_id:
@@ -1552,8 +1567,12 @@ class RosterModeSelectView(GlobalAdminView):
         select = next(item for item in self.children
                       if isinstance(item, discord.ui.Select) and item.row == 0)
         self.selected = select.values[0]
+        self.selected_name = mark_selected(select)
+        mode = next(item for item in self.children if isinstance(item, discord.ui.Select) and item.row == 1)
+        for option in mode.options:
+            option.default = False
         await interaction.response.edit_message(
-            content="Target saved. Now choose Manual or Automatic."
+            content=f"Selected **{self.selected_name}**. Choose Manual or Automatic.", view=self
         )
 
     async def choose_mode(self, interaction):
@@ -1562,6 +1581,7 @@ class RosterModeSelectView(GlobalAdminView):
         if self.selected is None:
             await interaction.response.edit_message(content="Choose an alliance or All saved alliances first.")
             return
+        mark_selected(select)
         automatic = 1 if select.values[0] == "automatic" else 0
         if self.selected == "all":
             self.cog.db.execute(
@@ -1576,7 +1596,7 @@ class RosterModeSelectView(GlobalAdminView):
         self.cog.db.commit()
         label = "Automatic (scheduled scans)" if automatic else "Manual (no scheduled scans)"
         await interaction.response.edit_message(
-            content=f"Updated **{affected}** saved alliance(s) to **{label}**."
+            content=f"Saved **{label}** for **{self.selected_name}** ({affected} alliance(s)).", view=self
         )
 
 
@@ -1619,22 +1639,38 @@ class RosterChannelSelectView(GlobalAdminView):
     async def select_alliance(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.Select))
         self.selected_alliance_id = int(select.values[0])
-        await interaction.response.edit_message(content="Alliance selected. Now choose its report channel.")
+        self.selected_name = mark_selected(select)
+        row = self.cog.db.execute(
+            "SELECT log_channel_id FROM alliance_tags WHERE alliance_id=?", (self.selected_alliance_id,)
+        ).fetchone()
+        channel_id = row["log_channel_id"] if row else None
+        current = f"<#{channel_id}>" if channel_id else "None"
+        channel_menu = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
+        channel_menu.default_values = [discord.Object(id=channel_id)] if channel_id else []
+        await interaction.response.edit_message(
+            content=f"Selected alliance: **{self.selected_name}**\nCurrent report channel: {current}", view=self
+        )
 
     async def select_channel(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
         if self.selected_alliance_id is None:
             await interaction.response.edit_message(content="Select an alliance first.")
             return
-        channel = select.values[0]
-        
-        self.cog.db.execute(
+        await self.save_channel(interaction, select.values[0].id)
+
+    async def save_channel(self, interaction, channel_id):
+        updated = self.cog.db.execute(
             "UPDATE alliance_tags SET log_channel_id=? WHERE alliance_id=?",
-            (channel.id, self.selected_alliance_id),
+            (channel_id, self.selected_alliance_id),
         )
         self.cog.db.commit()
+        if not updated.rowcount:
+            await interaction.response.edit_message(content="This alliance is no longer saved.")
+            return
+        menu = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
+        menu.default_values = [discord.Object(id=channel_id)]
         await interaction.response.edit_message(
-            content=f"Report channel for this alliance is now {channel.mention}."
+            content=f"✅ Saved report channel for **{self.selected_name}** → <#{channel_id}>.", view=self
         )
 
     @discord.ui.button(label="Use This Channel", style=discord.ButtonStyle.secondary, row=2)
@@ -1642,14 +1678,7 @@ class RosterChannelSelectView(GlobalAdminView):
         if self.selected_alliance_id is None or not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
             await interaction.response.edit_message(content="Select an alliance and use a text, announcement, or thread channel.")
             return
-        self.cog.db.execute(
-            "UPDATE alliance_tags SET log_channel_id=? WHERE alliance_id=?",
-            (interaction.channel_id, self.selected_alliance_id),
-        )
-        self.cog.db.commit()
-        await interaction.response.edit_message(
-            content="This channel is now the report channel for the selected alliance."
-        )
+        await self.save_channel(interaction, interaction.channel_id)
 
 
 class ReviewView(GlobalAdminView):
