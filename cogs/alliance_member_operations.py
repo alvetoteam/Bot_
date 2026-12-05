@@ -1896,12 +1896,16 @@ class AddMemberModal(discord.ui.Modal):
             )
 
 class AllianceSelectView(discord.ui.View):
-    def __init__(self, alliances_with_counts, cog=None, page=0, context="transfer"):
+    def __init__(self, alliances_with_counts, cog=None, page=0, context="transfer", extra_options=None):
         super().__init__(timeout=7200)
         self.alliances = alliances_with_counts
         self.cog = cog
         self.page = page
-        self.max_page = (len(alliances_with_counts) - 1) // 25 if alliances_with_counts else 0
+        self.extra_options = list(extra_options or ())
+        self.page_size = 25 - len(self.extra_options)
+        if self.page_size < 1:
+            raise ValueError("At least one alliance option must fit on each page.")
+        self.max_page = max(0, (len(alliances_with_counts) - 1) // self.page_size)
         self.current_select = None
         self.callback = None
         self.member_dict = {}
@@ -1914,11 +1918,11 @@ class AllianceSelectView(discord.ui.View):
             if isinstance(item, discord.ui.Select):
                 self.remove_item(item)
 
-        start_idx = self.page * 25
-        end_idx = min(start_idx + 25, len(self.alliances))
+        start_idx = self.page * self.page_size
+        end_idx = min(start_idx + self.page_size, len(self.alliances))
         current_alliances = self.alliances[start_idx:end_idx]
 
-        options = []
+        options = list(self.extra_options)
         for alliance_data in current_alliances:
             # Handle both 3-tuple and 4-tuple formats
             if len(alliance_data) == 4:
@@ -1945,11 +1949,10 @@ class AllianceSelectView(discord.ui.View):
         )
         
         async def select_callback(interaction: discord.Interaction):
-            self.current_select = select
             if self.callback:
                 await self.callback(interaction)
         
-        select.callback = select_callback
+        select.callback = self.current_select.callback if self.current_select is not None else select_callback
         self.add_item(select)
         self.current_select = select
 
