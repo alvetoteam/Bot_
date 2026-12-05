@@ -116,6 +116,11 @@ class AllianceRosterSync(commands.Cog):
             discovered_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
             PRIMARY KEY(alliance_id, fid)
         );
+        CREATE TABLE IF NOT EXISTS roster_absences (
+            alliance_id INTEGER NOT NULL, fid INTEGER NOT NULL,
+            missing_since TEXT NOT NULL,
+            PRIMARY KEY(alliance_id, fid)
+        );
         CREATE TABLE IF NOT EXISTS report_messages (
             message_id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL,
             delete_at TEXT NOT NULL
@@ -130,6 +135,13 @@ class AllianceRosterSync(commands.Cog):
             self.db.execute("ALTER TABLE alliance_tags ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0")
         if "auto_register" not in tag_columns:
             self.db.execute("ALTER TABLE alliance_tags ADD COLUMN auto_register INTEGER NOT NULL DEFAULT 0")
+        if "interval_hours" not in tag_columns:
+            self.db.execute("ALTER TABLE alliance_tags ADD COLUMN interval_hours INTEGER")
+            self.db.execute("UPDATE alliance_tags SET auto_register=?", (int(bool(self.setting("auto_register"))),))
+        if "grace_hours" not in tag_columns:
+            self.db.execute("ALTER TABLE alliance_tags ADD COLUMN grace_hours INTEGER")
+        if "removal_action" not in tag_columns:
+            self.db.execute("ALTER TABLE alliance_tags ADD COLUMN removal_action TEXT")
         for key, value in DEFAULTS.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
                             (key, jdump(value)))
@@ -139,11 +151,6 @@ class AllianceRosterSync(commands.Cog):
             "UPDATE settings SET value=? WHERE key='alliance_path' AND value=?",
             (jdump(DEFAULTS["alliance_path"]),
              jdump("/v1/alliances/{kid}/{tag}?include=roster")),
-        )
-        self.db.execute("UPDATE settings SET value='0' WHERE key='auto_remove'")
-        self.db.execute(
-            "UPDATE settings SET value=? WHERE key='interval_hours' AND value=?",
-            (jdump(12), jdump(24)),
         )
         self.db.commit()
 
@@ -279,11 +286,11 @@ class AllianceRosterSync(commands.Cog):
         result, seen = [], set()
         for raw in members:
             if not isinstance(raw, dict):
-                continue
+                raise RuntimeError("MightPulse returned an invalid member row; snapshot preserved.")
             configured_fid = get_path(raw, str(fields.get("fid") or "fid"))
             fid = int_or_none(configured_fid) or int_or_none(raw.get("governor_id")) or int_or_none(raw.get("fid"))
-            if not fid or fid in seen:
-                continue
+            if not fid or fid < 1 or fid in seen:
+                raise RuntimeError("MightPulse returned an invalid or duplicate FID; snapshot preserved.")
             seen.add(fid)
             name = get_path(raw, str(fields.get("name") or "nick_name"))
             nickname = str(name or raw.get("nickname") or f"Player {fid}").strip()[:100]
@@ -363,7 +370,7 @@ class AllianceRosterSync(commands.Cog):
         if locked_kid is not None and kingdom_lock_reason(locked_kid, item.get("kid")):
             return "kingdom-mismatch"
         # Users is the source of truth: insert only a genuinely new FID.
-        # Existing rows are never updated, replaced, or deleted by roster sync.
+        # Importing preserves any existing row for this FID.
         with sqlite3.connect("db/users.sqlite", timeout=30) as conn:
             conn.execute("BEGIN IMMEDIATE")
             columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
@@ -388,7 +395,55 @@ class AllianceRosterSync(commands.Cog):
         self.db.commit()
         return "imported"
 
-    async def _scan_alliance(self, alliance_id: int, tag: str):
+    def manages_absence(self, alliance_id, fid):
+        return self.db.execute("""
+            SELECT 1 FROM roster_absences a JOIN alliance_tags t USING (alliance_id)
+            WHERE a.alliance_id=? AND a.fid=? AND t.grace_hours IS NOT NULL
+        """, (alliance_id, fid)).fetchone() is not None
+
+    def gifts_blocked(self, fid, alliance_id=None):
+        with sqlite3.connect("db/users.sqlite", timeout=5) as users:
+            user = users.execute("SELECT alliance FROM users WHERE fid=?", (fid,)).fetchone()
+        current = int_or_none(user[0]) if user else None
+        if alliance_id is not None and current != int_or_none(alliance_id):
+            return True
+        if current is None:
+            return self.db.execute(
+                "SELECT 1 FROM roster_absences WHERE fid=? LIMIT 1", (fid,)
+            ).fetchone() is not None
+        row = self.db.execute("""
+            SELECT a.missing_since, t.grace_hours
+            FROM roster_absences a JOIN alliance_tags t USING (alliance_id)
+            WHERE a.alliance_id=? AND a.fid=? AND t.grace_hours IS NOT NULL
+        """, (current, fid)).fetchone()
+        return bool(row and utcnow() >= datetime.fromisoformat(row["missing_since"])
+                    + timedelta(hours=row["grace_hours"]))
+
+    def _apply_due_removals(self, alliance_id):
+        policy = self.db.execute(
+            "SELECT grace_hours,removal_action FROM alliance_tags WHERE alliance_id=?",
+            (alliance_id,),
+        ).fetchone()
+        if not policy or not policy["grace_hours"] or policy["removal_action"] not in ("unlink", "delete"):
+            return []
+        cutoff = (utcnow() - timedelta(hours=policy["grace_hours"])).isoformat(timespec="seconds")
+        due = self.db.execute(
+            "SELECT fid FROM roster_absences WHERE alliance_id=? AND missing_since<=?",
+            (alliance_id, cutoff),
+        ).fetchall()
+        removed = []
+        statement = (
+            "DELETE FROM users WHERE fid=? AND alliance=?"
+            if policy["removal_action"] == "delete"
+            else "UPDATE users SET alliance=NULL WHERE fid=? AND alliance=?"
+        )
+        with sqlite3.connect("db/users.sqlite", timeout=30) as users:
+            for row in due:
+                if users.execute(statement, (row["fid"], alliance_id)).rowcount:
+                    removed.append(row["fid"])
+        return removed
+
+    async def _scan_alliance(self, alliance_id: int, tag: str, roster=None):
         info = self._alliance_info(alliance_id)
         if not info:
             raise RuntimeError("Internal alliance ID does not exist.")
@@ -410,7 +465,8 @@ class AllianceRosterSync(commands.Cog):
         tag = str(registered["tag"] or tag).strip()
         if not tag:
             raise RuntimeError("Alliance tag is empty.")
-        roster = await self._api_roster(int(db_kid), tag)
+        if roster is None:
+            roster = await self._api_roster(int(db_kid), tag)
         old_rows = self.db.execute(
             "SELECT fid,nickname FROM roster_members WHERE alliance_id=?", (alliance_id,)
         ).fetchall()
@@ -461,6 +517,14 @@ class AllianceRosterSync(commands.Cog):
         self.db.execute("BEGIN")
         try:
             self.db.execute("DELETE FROM roster_members WHERE alliance_id=?", (alliance_id,))
+            self.db.executemany(
+                "INSERT OR IGNORE INTO roster_absences VALUES (?,?,?)",
+                [(alliance_id, fid, now) for fid, _ in departed],
+            )
+            self.db.executemany(
+                "DELETE FROM roster_absences WHERE alliance_id=? AND fid=?",
+                [(alliance_id, fid) for fid in new],
+            )
             for p in roster:
                 self.db.execute("""
                 INSERT INTO roster_members
@@ -474,6 +538,10 @@ class AllianceRosterSync(commands.Cog):
             VALUES(?,?,?,1) ON CONFLICT(alliance_id) DO UPDATE SET
             last_success=excluded.last_success,last_count=excluded.last_count,baseline_done=1
             """, (alliance_id,now,len(roster)))
+            self.db.execute("""
+                DELETE FROM pending_imports WHERE alliance_id=? AND status='pending'
+                AND (fid NOT IN (SELECT fid FROM roster_members WHERE alliance_id=?))
+            """, (alliance_id, alliance_id))
             for p in missing_from_data:
                 self.db.execute("""
                 INSERT OR IGNORE INTO pending_imports
@@ -484,19 +552,10 @@ class AllianceRosterSync(commands.Cog):
         except Exception:
             self.db.rollback()
             raise
-        already_in_data = []
-        registered_players = []
-        registration_failed = []
         imported = skipped = 0
 
-        for player in added:
-            if int_or_none(player.get("fid")) in user_data_fids:
-                already_in_data.append(player)
-        self.db.commit()
-
-        # Auto Register is the single master switch for importing discovered players.
         # Manual/Automatic controls scan scheduling only.
-        auto_register_enabled = bool(self.setting("auto_register"))
+        auto_register_enabled = bool(registered["auto_register"])
         if auto_register_enabled:
             for player in missing_from_data:
                 try:
@@ -506,12 +565,10 @@ class AllianceRosterSync(commands.Cog):
                     outcome = "error"
                 if outcome == "imported":
                     player["_registration_status"] = "registered"
-                    registered_players.append(player)
                     imported += 1
                 elif outcome == "already-exists":
                     player["_user_data_status"] = "already_in_data"
                     player["_registration_status"] = "already_in_data"
-                    already_in_data.append(player)
                     self.db.execute(
                         "UPDATE pending_imports SET status='already_exists' WHERE alliance_id=? AND fid=?",
                         (alliance_id, player["fid"]),
@@ -519,17 +576,15 @@ class AllianceRosterSync(commands.Cog):
                     skipped += 1
                 else:
                     player["_registration_status"] = str(outcome)
-                    registration_failed.append(player)
                     skipped += 1
             self.db.commit()
 
-        # Departures are report-only. Auto-remove remains disabled until it is
-        # connected to the bot's established safe removal workflow.
-        return alliance_name, len(roster), len(old), added, departed, first, imported, skipped, missing_from_data
+        removed = self._apply_due_removals(alliance_id)
+        return alliance_name, len(roster), len(old), added, departed, first, imported, skipped, missing_from_data, removed
 
     async def _post_report(self, alliance_id, alliance_name, current, previous,
                            added, departed, first, imported=0, skipped=0,
-                           missing_from_data=None):
+                           missing_from_data=None, removed=()):
         row = self.db.execute(
             "SELECT log_channel_id FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
         ).fetchone()
@@ -566,6 +621,7 @@ class AllianceRosterSync(commands.Cog):
         registered_players = [p for p in missing_from_data if p.get("_registration_status") == "registered"]
         registration_failed = [p for p in missing_from_data if p.get("_registration_status") not in (None, "registered")]
 
+        lines.append(f"**Already in User Data:** {current - len(missing_from_data)}")
         if added and already_in_data:
             lines.extend(["", f"**ALREADY IN USER DATA (new to roster: {len(already_in_data)})**"])
             lines.extend(f"• {discord.utils.escape_markdown(p['nickname'])} (`{p['fid']}`)" for p in already_in_data[:70])
@@ -583,6 +639,15 @@ class AllianceRosterSync(commands.Cog):
                 )
         if imported or skipped:
             lines.extend(["", f"**Auto-register:** {imported} added · {skipped} not added"])
+        if departed:
+            grace = self.db.execute(
+                "SELECT grace_hours FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
+            ).fetchone()
+            if grace and grace["grace_hours"]:
+                lines.append(f"New absences have a {grace['grace_hours']}-hour grace period.")
+        if removed:
+            lines.append(f"**REMOVED FROM BOT ALLIANCE ({len(removed)})**")
+            lines.extend(f"• `{fid}`" for fid in removed)
         chunks, buf = [], ""
         for line in lines:
             if len(buf) + len(line) + 1 > 1850 and buf:
@@ -621,7 +686,7 @@ class AllianceRosterSync(commands.Cog):
 
     async def run_scan(self, interaction, alliance_id=None):
         if self._scan_lock.locked():
-            await interaction.followup.send("A roster scan is already running. Please try again shortly.", ephemeral=True)
+            await interaction.edit_original_response(content="A roster scan is already running. Please try again shortly.")
             return
         async with self._scan_lock:
             if alliance_id is None:
@@ -629,17 +694,17 @@ class AllianceRosterSync(commands.Cog):
             else:
                 rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE alliance_id=?", (alliance_id,)).fetchall()
             if not rows:
-                await interaction.followup.send("No saved alliance scans yet. Use New Scan to enter a KID and choose an alliance.", ephemeral=True)
+                await interaction.edit_original_response(content="No saved alliance scans yet. Use New Scan to enter a KID and choose an alliance.")
                 return
             successful = 0
             failures = []
-            progress_message = await interaction.followup.send(
-                f"Starting roster sync for **{len(rows)}** alliance(s)…",
-                ephemeral=True, wait=True,
+            await interaction.edit_original_response(
+                content=f"Starting roster sync for **{len(rows)}** alliance(s)…",
+                embed=None, view=None,
             )
             for index, row in enumerate(rows, start=1):
                 aid = row["alliance_id"]
-                await progress_message.edit(
+                await interaction.edit_original_response(
                     content=f"🔄 Syncing alliance **{row['tag']}** ({index}/{len(rows)})…"
                 )
                 try:
@@ -647,7 +712,7 @@ class AllianceRosterSync(commands.Cog):
                     successful += 1
                     try:
                         await self._post_report(
-                            aid, *result[:5], result[5], result[6], result[7], result[8]
+                            aid, *result
                         )
                     except Exception:
                         log.exception("Roster data saved, but report delivery failed for alliance %s.", aid)
@@ -657,14 +722,16 @@ class AllianceRosterSync(commands.Cog):
             summary = f"Roster sync finished. Successful scans: **{successful}/{len(rows)}**."
             if failures:
                 summary += "\n" + "\n".join(f"⚠️ {failure}" for failure in failures[:8])
-            await progress_message.edit(content=summary[:1900])
+            hub = RosterHubPanel(self, interaction.user.id)
+            await interaction.edit_original_response(content=summary[:1900], embed=hub.embed(), view=hub)
 
     @tasks.loop(minutes=5)
     async def auto_loop(self):
         if self._scan_lock.locked():
             return
-        interval = max(1, min(720, int(self.setting("interval_hours") or 12)))
-        rows = self.db.execute("SELECT alliance_id,tag FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id").fetchall()
+        rows = self.db.execute(
+            "SELECT alliance_id,tag,interval_hours FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id"
+        ).fetchall()
         async with self._scan_lock:
             for row in rows:
                 aid = row["alliance_id"]
@@ -673,11 +740,12 @@ class AllianceRosterSync(commands.Cog):
                     last = datetime.fromisoformat(state["last_success"]) if state and state["last_success"] else None
                     if last is not None and last.tzinfo is None:
                         last = last.replace(tzinfo=timezone.utc)
+                    interval = row["interval_hours"] or self.setting("interval_hours")
                     if last is not None and utcnow() - last < timedelta(hours=interval):
                         continue
                     result = await self._scan_alliance(aid, row["tag"])
                     try:
-                        await self._post_report(aid, *result[:5], result[5], result[6], result[7], result[8])
+                        await self._post_report(aid, *result)
                     except Exception:
                         log.exception("Automatic roster report delivery failed for alliance %s.", aid)
                 except Exception:
@@ -700,6 +768,7 @@ class AllianceRosterSync(commands.Cog):
                     channel = await self.bot.fetch_channel(row["channel_id"])
                 except discord.NotFound:
                     self.db.execute("DELETE FROM report_messages WHERE message_id=?", (row["message_id"],))
+                    self.db.commit()
                     continue
                 except (discord.Forbidden, discord.HTTPException):
                     log.warning("Cannot access roster report channel %s yet; will retry cleanup.", row["channel_id"])
@@ -712,7 +781,7 @@ class AllianceRosterSync(commands.Cog):
                 log.warning("Could not delete expired roster report %s; will retry.", row["message_id"])
                 continue
             self.db.execute("DELETE FROM report_messages WHERE message_id=?", (row["message_id"],))
-        self.db.commit()
+            self.db.commit()
 
     @cleanup_loop.before_loop
     async def before_cleanup_loop(self):
@@ -755,6 +824,7 @@ class RosterSetupPanel(GlobalAdminView):
             description=(
                 f"**Saved Alliances:** {total}\n"
                 f"**Report Channels:** {channels}/{total} configured\n"
+                f"**Default Scan Interval:** {self.cog.setting('interval_hours')}h\n"
                 f"**API Settings:** {'🟢 Complete' if self.api_ready() else '🔴 Incomplete'}\n"
                 f"**API Test:** {'🟢 Passed' if self.cog.setting('api_test_ok') and self.api_ready() else '🔴 Not verified'}"
             ),
@@ -768,7 +838,7 @@ class RosterSetupPanel(GlobalAdminView):
         ]
         embed.add_field(
             name=f"Alliance Summary ({total})",
-            value="\n".join(summary) if summary else "No saved alliances yet. Use New Scan after connecting.",
+            value="\n".join(summary)[:1024] if summary else "No saved alliances yet. Use New Scan after connecting.",
             inline=False,
         )
         embed.add_field(
@@ -794,9 +864,12 @@ class RosterSetupPanel(GlobalAdminView):
         try:
             await self.cog.test_api_connection()
             self.cog.set_setting("api_test_ok", 1)
+            button.style = discord.ButtonStyle.success
+            button.disabled = True
+            await interaction.edit_original_response(content="✅ **Sync Now connected to MightPulse.**", view=self)
             hub = RosterHubPanel(self.cog, interaction.user.id)
             await interaction.edit_original_response(
-                content="✅ API connection successful. Opening Alliance Menu…",
+                content="✅ **MightPulse connected.**",
                 embed=hub.embed(),
                 view=hub,
             )
@@ -1030,7 +1103,7 @@ class RosterSyncSelectView(GlobalAdminView):
                 view=None,
             )
             return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         await self.cog.run_scan(interaction, self.selected_alliance_id)
 
 
@@ -1041,19 +1114,10 @@ class RosterManagementPanel(GlobalAdminView):
     def __init__(self, cog, owner_id):
         super().__init__(cog, owner_id)
         self.cog = cog
-        self.refresh()
-
-    def refresh(self):
-        enabled = bool(self.cog.setting("auto_register"))
-        self.auto_register.label = f"Auto Register: {'ON' if enabled else 'OFF'}"
-        self.auto_register.style = discord.ButtonStyle.success if enabled else discord.ButtonStyle.danger
-        self.auto_remove.label = "Auto Remove: OFF (safe mode)"
-        self.auto_remove.style = discord.ButtonStyle.secondary
-        self.auto_remove.disabled = True
 
     def embed(self):
         rows = self.cog.db.execute(
-            "SELECT alliance_id,tag,kid,log_channel_id,automatic,auto_register "
+             "SELECT alliance_id,tag,kid,log_channel_id,automatic,auto_register,interval_hours,grace_hours,removal_action "
             "FROM alliance_tags ORDER BY tag"
         ).fetchall()
         total = len(rows)
@@ -1061,9 +1125,7 @@ class RosterManagementPanel(GlobalAdminView):
         embed = discord.Embed(
             title="Alliance Roster Sync · Manage Alliances",
             description=(
-                f"**Saved Alliances:** {total} · **Report Channels:** {channels}/{total}\n"
-                f"**Auto Register:** {'ON' if self.cog.setting('auto_register') else 'OFF'}\n"
-                "**Auto Remove:** OFF (safe mode)"
+                f"**Saved Alliances:** {total} · **Report Channels:** {channels}/{total}"
             ),
             color=discord.Color.blurple(),
         )
@@ -1072,21 +1134,21 @@ class RosterManagementPanel(GlobalAdminView):
             value="\n".join(
                 f"**{row['tag']}** · KID `{row['kid'] or '—'}` · "
                 f"{'Automatic' if row['automatic'] else 'Manual'} · "
-                f"Auto-add: {'ON' if row['auto_register'] else 'OFF'} · "
+                f"{row['interval_hours'] or self.cog.setting('interval_hours')}h · "
+                f"Auto Register: {'ON' if row['auto_register'] else 'OFF'} · "
+                f"Auto Remove: {row['removal_action'] or 'OFF'} · Grace: {row['grace_hours'] or 'unset'} · "
                 f"{'<#' + str(row['log_channel_id']) + '>' if row['log_channel_id'] else 'No report channel'}"
                 for row in rows
-            ) or "No alliances registered. Use **Back** and choose **New Scan**.",
+            )[:1024] or "No alliances registered. Use **Back** and choose **New Scan**.",
             inline=False,
         )
         embed.add_field(
             name="Management Guide",
             value=(
-                "**Auto Register** — Toggle automatic import of newly discovered players. Existing Users records are never overwritten.\n"
+                "**Alliance Settings** — Set auto-register, scan interval, grace period and removal action.\n"
                 "**Manual / Automatic** — Choose which saved alliances use scheduled scans.\n"
-                "**Set Interval** — Change the scheduled scan interval (1–720 hours).\n"
                 "**Set Report Channel** — Assign a report channel to a saved alliance.\n"
                 "**Review New Members** — Review discoveries before importing them.\n"
-                "**Auto Remove** — Disabled to protect existing player data.\n"
                 "**Back** — Return to the Alliance Menu."
             ),
             inline=False,
@@ -1096,26 +1158,23 @@ class RosterManagementPanel(GlobalAdminView):
     async def show(self, interaction):
         await safe_edit_message(interaction, embed=self.embed(), view=self, content=None)
 
-    @discord.ui.button(label="Auto Register: OFF", style=discord.ButtonStyle.danger, row=0)
-    async def auto_register(self, interaction, button):
-        self.cog.set_setting("auto_register", 0 if self.cog.setting("auto_register") else 1)
-        self.refresh()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
-
-    @discord.ui.button(label="Auto Remove: OFF (safe mode)", style=discord.ButtonStyle.secondary, row=0, disabled=True)
-    async def auto_remove(self, interaction, button):
-        return
+    @discord.ui.button(label="Alliance Settings", style=discord.ButtonStyle.primary, row=0)
+    async def settings(self, interaction, button):
+        rows = self.cog.db.execute(
+            "SELECT * FROM alliance_tags ORDER BY tag"
+        ).fetchall()
+        if not rows:
+            await interaction.response.edit_message(content="Save an alliance using New Scan.")
+            return
+        view = RosterSettingsView(self.cog, interaction.user.id, rows)
+        await interaction.response.edit_message(content="Choose a saved alliance.", embed=None, view=view)
 
     @discord.ui.button(label="Manual / Automatic", style=discord.ButtonStyle.secondary, row=1)
     async def mode(self, interaction, button):
-        await interaction.response.send_message(
-            "Choose which saved alliance(s) should use Manual or Automatic mode.",
-            view=RosterModeSelectView(self.cog, interaction.user.id), ephemeral=True,
+        await interaction.response.edit_message(
+            content="Choose which saved alliance(s) should use Manual or Automatic mode.",
+            embed=None, view=RosterModeSelectView(self.cog, interaction.user.id),
         )
-
-    @discord.ui.button(label="Set Interval", style=discord.ButtonStyle.secondary, row=1)
-    async def interval(self, interaction, button):
-        await interaction.response.send_modal(RosterIntervalModal(self.cog))
 
     @discord.ui.button(label="Set Report Channel", style=discord.ButtonStyle.secondary, row=2)
     async def channel(self, interaction, button):
@@ -1123,12 +1182,11 @@ class RosterManagementPanel(GlobalAdminView):
             "SELECT alliance_id,tag FROM alliance_tags ORDER BY tag"
         ).fetchall()
         if not rows:
-            await interaction.response.send_message("Save an alliance first using New Scan.", ephemeral=True)
+            await interaction.response.edit_message(content="Save an alliance first using New Scan.")
             return
-        await interaction.response.send_message(
-            "Choose the alliance, then choose its report channel.",
-            view=RosterChannelSelectView(self.cog, rows, interaction.user.id),
-            ephemeral=True,
+        await interaction.response.edit_message(
+            content="Choose the alliance, then choose its report channel.",
+            embed=None, view=RosterChannelSelectView(self.cog, rows, interaction.user.id),
         )
 
     @discord.ui.button(label="Review New Members", style=discord.ButtonStyle.secondary, row=2)
@@ -1138,15 +1196,15 @@ class RosterManagementPanel(GlobalAdminView):
             "WHERE status='pending' ORDER BY discovered_at"
         ).fetchall()
         if not rows:
-            await interaction.response.send_message("No pending discoveries.", ephemeral=True)
+            await interaction.response.edit_message(content="No pending discoveries.")
             return
         embed = discord.Embed(title="New Members Review", color=discord.Color.gold())
         embed.description = "\n".join(
             f"**{r['nickname']}** — `{r['fid']}` · KID {r['kid']} · Alliance `{r['alliance_id']}`"
             for r in rows[:40]
         )
-        await interaction.response.send_message(
-            embed=embed, view=ReviewView(self.cog, interaction.user.id), ephemeral=True
+        await interaction.response.edit_message(
+            embed=embed, view=ReviewView(self.cog, interaction.user.id)
         )
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
@@ -1155,25 +1213,92 @@ class RosterManagementPanel(GlobalAdminView):
         await safe_edit_message(interaction, embed=view.embed(), view=view, content=None)
 
 
-class RosterIntervalModal(discord.ui.Modal, title="Automatic Scan Interval"):
-    hours = discord.ui.TextInput(label="Interval in hours (1–720)", default="12", max_length=3)
+class RosterSettingsView(GlobalAdminView):
+    def __init__(self, cog, owner_id, rows, page=0):
+        super().__init__(cog, owner_id)
+        self.cog, self.owner_id, self.rows, self.page = cog, owner_id, rows, page
+        options = []
+        for row in rows[page * 25:(page + 1) * 25]:
+            linked = cog._alliance_info(row["alliance_id"])
+            name = linked[1] if linked else str(row["alliance_id"])
+            options.append(discord.SelectOption(
+                label=str(row["tag"])[:100], value=str(row["alliance_id"]),
+                description=f"Alliance Bot Data Link: {name}"[:100],
+            ))
+        self.target = discord.ui.Select(placeholder="Choose alliance", options=options, row=0)
+        self.target.callback = self.choose
+        self.add_item(self.target)
+        self.previous.disabled = page == 0
+        self.next.disabled = (page + 1) * 25 >= len(rows)
 
-    def __init__(self, cog):
+    async def choose(self, interaction):
+        alliance_id = int(self.target.values[0])
+        row = self.cog.db.execute(
+            "SELECT * FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
+        ).fetchone()
+        if not row:
+            await interaction.response.edit_message(content="This alliance is no longer saved.")
+            return
+        await interaction.response.send_modal(RosterPolicyModal(self.cog, row))
+
+    @discord.ui.button(label="Previous", row=1)
+    async def previous(self, interaction, button):
+        await interaction.response.edit_message(view=RosterSettingsView(
+            self.cog, self.owner_id, self.rows, self.page - 1
+        ))
+
+    @discord.ui.button(label="Next", row=1)
+    async def next(self, interaction, button):
+        await interaction.response.edit_message(view=RosterSettingsView(
+            self.cog, self.owner_id, self.rows, self.page + 1
+        ))
+
+    @discord.ui.button(label="Back", row=1)
+    async def back(self, interaction, button):
+        await RosterManagementPanel(self.cog, self.owner_id).show(interaction)
+
+
+class RosterPolicyModal(discord.ui.Modal, title="Alliance Settings"):
+    hours = discord.ui.TextInput(label="Scan interval in hours (1–720)", max_length=3)
+    auto_add = discord.ui.TextInput(label="Auto Register (on or off)", max_length=3)
+    grace = discord.ui.TextInput(label="Grace period in hours (1–720)", required=False, max_length=3)
+    removal = discord.ui.TextInput(label="Auto Remove (off, unlink, or delete)", max_length=6)
+
+    def __init__(self, cog, row):
         super().__init__()
-        self.cog = cog
-        self.hours.default = str(self.cog.setting("interval_hours"))
+        self.cog, self.row = cog, row
+        self.hours.default = str(row["interval_hours"] or cog.setting("interval_hours"))
+        self.auto_add.default = "on" if row["auto_register"] else "off"
+        self.grace.default = str(row["grace_hours"] or "")
+        self.removal.default = row["removal_action"] or "off"
 
     async def on_submit(self, interaction):
-        value = int_or_none(self.hours.value)
-        if value is None or not 1 <= value <= 720:
-            await interaction.response.send_message(
-                "Enter a whole number from 1 to 720 hours.", ephemeral=True
+        if not await require_global_admin(interaction, RosterManagementPanel.denial_text):
+            return
+        hours = int_or_none(self.hours.value)
+        auto_add = self.auto_add.value.strip().lower()
+        grace = self.grace.value.strip()
+        grace_hours = int_or_none(grace)
+        removal = self.removal.value.strip().lower()
+        if (hours is None or not 1 <= hours <= 720 or auto_add not in ("on", "off")
+                or (grace and (grace_hours is None or not 1 <= grace_hours <= 720))
+                or removal not in ("off", "unlink", "delete")
+                or (removal != "off" and grace_hours is None)):
+            await interaction.response.edit_message(
+                content="Enter valid settings. Auto Remove requires a grace period."
             )
             return
-        self.cog.set_setting("interval_hours", value)
-        await interaction.response.send_message(
-            f"Automatic scans are now scheduled every **{value} hour(s)**.",
-            ephemeral=True,
+        self.cog.db.execute("""
+            UPDATE alliance_tags SET interval_hours=?,auto_register=?,grace_hours=?,removal_action=?
+            WHERE alliance_id=? AND tag=? AND kid IS ?
+        """, (hours, int(auto_add == "on"), grace_hours, None if removal == "off" else removal,
+              self.row["alliance_id"], self.row["tag"], self.row["kid"]))
+        changed = self.cog.db.execute("SELECT changes()").fetchone()[0]
+        self.cog.db.commit()
+        view = RosterManagementPanel(self.cog, interaction.user.id)
+        await interaction.response.edit_message(
+            content="Alliance settings saved." if changed else "The alliance link changed. Reopen settings.",
+            embed=view.embed(), view=view,
         )
 
 
@@ -1215,9 +1340,10 @@ class RosterApiModal(discord.ui.Modal, title="Roster API Configuration"):
         # Never display the saved key in the modal; a blank value preserves it.
         if str(self.api_key.value or "").strip():
             self.cog.set_setting("api_key", str(self.api_key.value).strip())
-        await interaction.response.send_message(
-            "Roster API settings saved. Use Test API Connection to verify the key.",
-            ephemeral=True,
+        view = RosterSetupPanel(self.cog, interaction.user.id)
+        await interaction.response.edit_message(
+            content="Roster API settings saved. Use Test API Connection to verify the key.",
+            embed=view.embed(), view=view,
         )
 
 class RosterKidModal(discord.ui.Modal, title="Start New Alliance Scan"):
@@ -1230,16 +1356,16 @@ class RosterKidModal(discord.ui.Modal, title="Start New Alliance Scan"):
     async def on_submit(self, interaction):
         kid = int_or_none(self.kid.value)
         if kid is None or kid <= 0:
-            await interaction.response.send_message("Enter a valid positive KID.", ephemeral=True)
+            await interaction.response.edit_message(content="Enter a valid positive KID.")
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
         try:
             alliances = await self.cog._kingdom_alliances(kid)
-            await interaction.followup.send(
-                f"Found {len(alliances)} alliances in KID {kid}. Choose the alliance to scan.",
-                view=ExternalAllianceSelectView(self.cog, interaction.user.id, alliances), ephemeral=True)
+            await interaction.edit_original_response(
+                content=f"Found {len(alliances)} alliances in KID {kid}. Choose the alliance to scan.",
+                embed=None, view=ExternalAllianceSelectView(self.cog, interaction.user.id, alliances))
         except Exception as exc:
-            await interaction.followup.send(f"Could not load kingdom alliances: {str(exc)[:1000]}", ephemeral=True)
+            await interaction.edit_original_response(content=f"Could not load kingdom alliances: {str(exc)[:1000]}")
 
 
 class ExternalAllianceSelectView(GlobalAdminView):
@@ -1264,6 +1390,11 @@ class ExternalAllianceSelectView(GlobalAdminView):
             button.callback = self.next
             self.add_item(button)
 
+    @discord.ui.button(label="Back", row=2)
+    async def back(self, interaction, button):
+        hub = RosterHubPanel(self.cog, interaction.user.id)
+        await safe_edit_message(interaction, embed=hub.embed(), view=hub, content=None)
+
     async def previous(self, interaction):
         await interaction.response.edit_message(view=ExternalAllianceSelectView(self.cog, self.owner_id, self.alliances, self.page-1))
 
@@ -1273,19 +1404,19 @@ class ExternalAllianceSelectView(GlobalAdminView):
     async def choose(self, interaction):
         select = next(x for x in self.children if isinstance(x, discord.ui.Select))
         source = self.alliances[int(select.values[0])]
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
         try:
             roster = await self.cog._api_roster(source["kid"], source["tag"])
             with sqlite3.connect("db/alliance.sqlite", timeout=20) as conn:
                 targets = conn.execute("SELECT alliance_id,name,kid FROM alliance_list WHERE kid=? ORDER BY name", (source["kid"],)).fetchall()
             if not targets:
-                await interaction.followup.send(f"Roster loaded ({len(roster)} members), but no destination bot alliances are configured for KID {source['kid']}.", ephemeral=True)
+                await interaction.edit_original_response(content=f"Roster loaded ({len(roster)} members), but no destination bot alliances are configured for KID {source['kid']}.")
                 return
-            await interaction.followup.send(
-                f"Selected {source['name']} [{source['tag']}] · {len(roster)} members found. Choose the destination alliance.",
-                view=TargetAllianceSelectView(self.cog, interaction.user.id, source, roster, targets), ephemeral=True)
+            await interaction.edit_original_response(
+                content=f"Selected {source['name']} [{source['tag']}] · {len(roster)} members found. Choose the destination alliance.",
+                view=TargetAllianceSelectView(self.cog, interaction.user.id, source, roster, targets))
         except Exception as exc:
-            await interaction.followup.send(f"Alliance scan failed: {str(exc)[:1000]}", ephemeral=True)
+            await interaction.edit_original_response(content=f"Alliance scan failed: {str(exc)[:1000]}")
 
 
 class TargetAllianceSelectView(GlobalAdminView):
@@ -1294,7 +1425,7 @@ class TargetAllianceSelectView(GlobalAdminView):
         self.cog, self.source, self.roster = cog, source, roster
         options = [discord.SelectOption(label=str(x[1])[:100], value=str(x[0]), description=f"KID {x[2]}")
                    for x in targets[:25]]
-        select = discord.ui.Select(placeholder="Choose destination bot alliance", options=options, row=0)
+        select = discord.ui.Select(placeholder="Alliance Bot Data Link", options=options, row=0)
         select.callback = self.choose_target
         self.add_item(select)
         # Restrict the picker to channels that can receive roster report messages.
@@ -1304,7 +1435,9 @@ class TargetAllianceSelectView(GlobalAdminView):
                 discord.ChannelType.text,
                 discord.ChannelType.news,
                 discord.ChannelType.public_thread,
-                discord.ChannelType.private_thread,            ],
+                discord.ChannelType.private_thread,
+                discord.ChannelType.news_thread,
+            ],
             min_values=1,
             max_values=1,
             row=1,
@@ -1313,33 +1446,59 @@ class TargetAllianceSelectView(GlobalAdminView):
         self.add_item(channel)
         self.target_id = None
 
+    @discord.ui.button(label="Back", row=2)
+    async def back(self, interaction, button):
+        hub = RosterHubPanel(self.cog, interaction.user.id)
+        await safe_edit_message(interaction, embed=hub.embed(), view=hub, content=None)
+
     async def choose_target(self, interaction):
         select = next(x for x in self.children if isinstance(x, discord.ui.Select))
         self.target_id = int(select.values[0])
-        await interaction.response.send_message("Destination selected. Now choose the report channel.", ephemeral=True)
+        await interaction.response.edit_message(content="Destination selected. Now choose the report channel.")
 
     async def choose_channel(self, interaction):
         if not self.target_id:
-            await interaction.response.send_message("Choose the destination bot alliance first.", ephemeral=True)
+            await interaction.response.edit_message(content="Choose the destination bot alliance first.")
             return
         channel = next(x for x in self.children if isinstance(x, discord.ui.ChannelSelect)).values[0]
         
         source, target_id = self.source, self.target_id
-        self.cog.db.execute(
-            "INSERT INTO alliance_tags(alliance_id,tag,kid,log_channel_id) VALUES(?,?,?,?) "
-            "ON CONFLICT(alliance_id) DO UPDATE SET tag=excluded.tag,kid=excluded.kid,log_channel_id=excluded.log_channel_id",
-            (target_id, source["tag"], source["kid"], channel.id))
-        now = utcnow().isoformat(timespec="seconds")
-        for player in self.roster:
-            self.cog.db.execute(
-                "INSERT INTO pending_imports(alliance_id,fid,nickname,kid,furnace_lv,power,discovered_at,status) "
-                "VALUES(?,?,?,?,?,?,?,'pending') ON CONFLICT(alliance_id,fid) DO UPDATE SET status='pending'",
-                (target_id, player["fid"], player["nickname"], player["kid"], player["furnace_lv"], player["power"], now))
-        self.cog.db.commit()
-        await interaction.response.send_message(
-            f"Saved {source['name']} [{source['tag']}] in KID {source['kid']}. "
-            f"{len(self.roster)} members are waiting in Review New Members. Destination: <#{target_id}>.",
-            ephemeral=True)
+        if self.cog._scan_lock.locked():
+            await interaction.response.edit_message(content="A scan is running. Try again shortly.")
+            return
+        await interaction.response.defer()
+        async with self.cog._scan_lock:
+            linked = self.cog._alliance_info(target_id)
+            if not linked or int_or_none(linked[2]) != source["kid"]:
+                await interaction.edit_original_response(content="The bot alliance KID changed. Start a New Scan.")
+                return
+            previous = self.cog.db.execute(
+                "SELECT tag,kid FROM alliance_tags WHERE alliance_id=?", (target_id,)
+            ).fetchone()
+            if previous and (previous["tag"] != source["tag"] or previous["kid"] not in (None, source["kid"])):
+                for table in ("roster_members", "roster_absences", "scan_state", "pending_imports"):
+                    self.cog.db.execute(f"DELETE FROM {table} WHERE alliance_id=?", (target_id,))
+                self.cog.db.execute("""
+                    UPDATE alliance_tags SET automatic=0,auto_register=0,grace_hours=NULL,removal_action=NULL
+                    WHERE alliance_id=?
+                """, (target_id,))
+            self.cog.db.execute("""
+                INSERT INTO alliance_tags(alliance_id,tag,kid,log_channel_id) VALUES(?,?,?,?)
+                ON CONFLICT(alliance_id) DO UPDATE SET
+                    tag=excluded.tag,kid=excluded.kid,log_channel_id=excluded.log_channel_id
+            """, (target_id, source["tag"], source["kid"], channel.id))
+            self.cog.db.commit()
+            try:
+                result = await self.cog._scan_alliance(
+                    target_id, source["tag"], self.roster if previous is None else None
+                )
+                await self.cog._post_report(target_id, *result)
+                message = f"Saved {source['tag']} → {linked[1]}. Scanned {result[1]} members."
+            except Exception as exc:
+                log.exception("Initial roster scan or report failed for %s", target_id)
+                message = f"Alliance link saved. Scan or report failed: {str(exc)[:500]}"
+        view = RosterManagementPanel(self.cog, interaction.user.id)
+        await interaction.edit_original_response(content=message, embed=view.embed(), view=view)
 
 
 class RosterModeSelectView(GlobalAdminView):
@@ -1347,7 +1506,7 @@ class RosterModeSelectView(GlobalAdminView):
     def __init__(self, cog, owner_id):
         super().__init__(cog, owner_id)
         self.cog = cog
-        self.selected = "all"
+        self.selected = None
         rows = self.cog.db.execute(
             "SELECT alliance_id,tag,automatic FROM alliance_tags ORDER BY tag"
         ).fetchall()
@@ -1370,17 +1529,24 @@ class RosterModeSelectView(GlobalAdminView):
         mode.callback = self.choose_mode
         self.add_item(mode)
 
+    @discord.ui.button(label="Back", row=3)
+    async def back(self, interaction, button):
+        await RosterManagementPanel(self.cog, interaction.user.id).show(interaction)
+
     async def choose_target(self, interaction):
         select = next(item for item in self.children
                       if isinstance(item, discord.ui.Select) and item.row == 0)
         self.selected = select.values[0]
-        await interaction.response.send_message(
-            "Target saved. Now choose Manual or Automatic.", ephemeral=True
+        await interaction.response.edit_message(
+            content="Target saved. Now choose Manual or Automatic."
         )
 
     async def choose_mode(self, interaction):
         select = next(item for item in self.children
                       if isinstance(item, discord.ui.Select) and item.row == 1)
+        if self.selected is None:
+            await interaction.response.edit_message(content="Choose an alliance or All saved alliances first.")
+            return
         automatic = 1 if select.values[0] == "automatic" else 0
         if self.selected == "all":
             self.cog.db.execute(
@@ -1394,8 +1560,8 @@ class RosterModeSelectView(GlobalAdminView):
         affected = self.cog.db.execute("SELECT changes()").fetchone()[0]
         self.cog.db.commit()
         label = "Automatic (scheduled scans)" if automatic else "Manual (no scheduled scans)"
-        await interaction.response.send_message(
-            f"Updated **{affected}** saved alliance(s) to **{label}**.", ephemeral=True
+        await interaction.response.edit_message(
+            content=f"Updated **{affected}** saved alliance(s) to **{label}**."
         )
 
 
@@ -1403,7 +1569,7 @@ class RosterChannelSelectView(GlobalAdminView):
     def __init__(self, cog, rows, owner_id):
         super().__init__(cog, owner_id)
         self.cog = cog
-        self.selected_alliance_id = int(rows[0]["alliance_id"])
+        self.selected_alliance_id = None
         options = [
             discord.SelectOption(label=str(row["tag"])[:100], value=str(row["alliance_id"]))
             for row in rows[:25]
@@ -1422,6 +1588,7 @@ class RosterChannelSelectView(GlobalAdminView):
                 discord.ChannelType.news,
                 discord.ChannelType.public_thread,
                 discord.ChannelType.private_thread,
+                discord.ChannelType.news_thread,
             ],
             min_values=1,
             max_values=1,
@@ -1430,13 +1597,20 @@ class RosterChannelSelectView(GlobalAdminView):
         channel_select.callback = self.select_channel
         self.add_item(channel_select)
 
+    @discord.ui.button(label="Back", row=3)
+    async def back(self, interaction, button):
+        await RosterManagementPanel(self.cog, interaction.user.id).show(interaction)
+
     async def select_alliance(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.Select))
         self.selected_alliance_id = int(select.values[0])
-        await interaction.response.send_message("Alliance selected. Now choose its report channel.", ephemeral=True)
+        await interaction.response.edit_message(content="Alliance selected. Now choose its report channel.")
 
     async def select_channel(self, interaction):
         select = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
+        if self.selected_alliance_id is None:
+            await interaction.response.edit_message(content="Select an alliance first.")
+            return
         channel = select.values[0]
         
         self.cog.db.execute(
@@ -1444,19 +1618,22 @@ class RosterChannelSelectView(GlobalAdminView):
             (channel.id, self.selected_alliance_id),
         )
         self.cog.db.commit()
-        await interaction.response.send_message(
-            f"Report channel for this alliance is now {channel.mention}.", ephemeral=True
+        await interaction.response.edit_message(
+            content=f"Report channel for this alliance is now {channel.mention}."
         )
 
     @discord.ui.button(label="Use This Channel", style=discord.ButtonStyle.secondary, row=2)
     async def use_current(self, interaction, button):
+        if self.selected_alliance_id is None or not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+            await interaction.response.edit_message(content="Select an alliance and use a text, announcement, or thread channel.")
+            return
         self.cog.db.execute(
             "UPDATE alliance_tags SET log_channel_id=? WHERE alliance_id=?",
             (interaction.channel_id, self.selected_alliance_id),
         )
         self.cog.db.commit()
-        await interaction.response.send_message(
-            "This channel is now the report channel for the selected alliance.", ephemeral=True
+        await interaction.response.edit_message(
+            content="This channel is now the report channel for the selected alliance."
         )
 
 
@@ -1465,9 +1642,13 @@ class ReviewView(GlobalAdminView):
         super().__init__(cog, owner_id)
         self.cog = cog
 
+    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary)
+    async def back(self, interaction, button):
+        await RosterManagementPanel(self.cog, interaction.user.id).show(interaction)
+
     @discord.ui.button(label="Import All", style=discord.ButtonStyle.success)
     async def import_all(self, interaction, button):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         rows = self.cog.db.execute(
             "SELECT * FROM pending_imports WHERE status='pending' ORDER BY discovered_at"
         ).fetchall()
@@ -1482,10 +1663,18 @@ class ReviewView(GlobalAdminView):
             except Exception:
                 log.exception("Manual roster import failed for player %s.", row["fid"])
                 outcome = "error"
+            if outcome == "already-exists":
+                self.cog.db.execute(
+                    "UPDATE pending_imports SET status='already_exists' WHERE alliance_id=? AND fid=?",
+                    (row["alliance_id"], row["fid"]),
+                )
+                self.cog.db.commit()
             imported += outcome == "imported"
             skipped += outcome != "imported"
-        await interaction.followup.send(
-            f"Imported: **{imported}** · Skipped: **{skipped}**", ephemeral=True
+        view = RosterManagementPanel(self.cog, interaction.user.id)
+        await interaction.edit_original_response(
+            content=f"Imported: **{imported}** · Skipped: **{skipped}**",
+            embed=view.embed(), view=view,
         )
 
     @discord.ui.button(label="Keep Without Importing", style=discord.ButtonStyle.secondary)
@@ -1494,9 +1683,10 @@ class ReviewView(GlobalAdminView):
             "UPDATE pending_imports SET status='kept' WHERE status='pending'"
         )
         self.cog.db.commit()
+        panel = RosterManagementPanel(self.cog, interaction.user.id)
         await interaction.response.edit_message(
             content="Discoveries kept in Roster Sync; none were added to Users.",
-            embed=None, view=None,
+            embed=panel.embed(), view=panel,
         )
 
 async def setup(bot):
