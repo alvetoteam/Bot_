@@ -142,6 +142,9 @@ class AllianceRosterSync(commands.Cog):
             self.db.execute("ALTER TABLE alliance_tags ADD COLUMN grace_hours INTEGER")
         if "removal_action" not in tag_columns:
             self.db.execute("ALTER TABLE alliance_tags ADD COLUMN removal_action TEXT")
+        scan_columns = {row[1] for row in self.db.execute("PRAGMA table_info(scan_state)")}
+        if "gift_deferred" not in scan_columns:
+            self.db.execute("ALTER TABLE scan_state ADD COLUMN gift_deferred INTEGER NOT NULL DEFAULT 0")
         for key, value in DEFAULTS.items():
             self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
                             (key, jdump(value)))
@@ -395,18 +398,33 @@ class AllianceRosterSync(commands.Cog):
         self.db.commit()
         return "imported"
 
+    def _gift_hold(self):
+        queue = self.bot.get_cog("ProcessQueue")
+        if queue is None or not hasattr(queue, "gift_roster_hold"):
+            return "Gift queue status is unavailable. Roster changes are on hold."
+        try:
+            return queue.gift_roster_hold()
+        except (sqlite3.Error, ValueError):
+            log.exception("Could not verify the gift queue before applying roster changes.")
+            return "Gift queue status is unavailable. Roster changes are on hold."
+
     def _apply_due_removals(self, alliance_id):
         policy = self.db.execute(
             "SELECT grace_hours,removal_action FROM alliance_tags WHERE alliance_id=?",
             (alliance_id,),
         ).fetchone()
         if not policy or not policy["grace_hours"] or policy["removal_action"] not in ("unlink", "delete"):
-            return []
+            return [], None
         cutoff = (utcnow() - timedelta(hours=policy["grace_hours"])).isoformat(timespec="seconds")
         due = self.db.execute(
             "SELECT fid FROM roster_absences WHERE alliance_id=? AND missing_since<=?",
             (alliance_id, cutoff),
         ).fetchall()
+        if not due:
+            return [], None
+        hold = self._gift_hold()
+        if hold:
+            return [], hold
         removed = []
         statement = (
             "DELETE FROM users WHERE fid=? AND alliance=?"
@@ -417,7 +435,7 @@ class AllianceRosterSync(commands.Cog):
             for row in due:
                 if users.execute(statement, (row["fid"], alliance_id)).rowcount:
                     removed.append(row["fid"])
-        return removed
+        return removed, None
 
     async def _scan_alliance(self, alliance_id: int, tag: str, roster=None):
         info = self._alliance_info(alliance_id)
@@ -532,7 +550,8 @@ class AllianceRosterSync(commands.Cog):
 
         # Manual/Automatic controls scan scheduling only.
         auto_register_enabled = bool(registered["auto_register"])
-        if auto_register_enabled:
+        hold = self._gift_hold() if auto_register_enabled and missing_from_data else None
+        if auto_register_enabled and not hold:
             for player in missing_from_data:
                 try:
                     outcome = await self._import_one(alliance_id, player)
@@ -555,12 +574,15 @@ class AllianceRosterSync(commands.Cog):
                     skipped += 1
             self.db.commit()
 
-        removed = self._apply_due_removals(alliance_id)
-        return alliance_name, len(roster), len(old), added, departed, first, imported, skipped, missing_from_data, removed
+        removed, removal_hold = self._apply_due_removals(alliance_id)
+        hold = hold or removal_hold
+        self.db.execute("UPDATE scan_state SET gift_deferred=? WHERE alliance_id=?", (int(bool(hold)), alliance_id))
+        self.db.commit()
+        return alliance_name, len(roster), len(old), added, departed, first, imported, skipped, missing_from_data, removed, hold
 
     async def _post_report(self, alliance_id, alliance_name, current, previous,
                            added, departed, first, imported=0, skipped=0,
-                           missing_from_data=None, removed=()):
+                           missing_from_data=None, removed=(), hold=None):
         row = self.db.execute(
             "SELECT log_channel_id FROM alliance_tags WHERE alliance_id=?", (alliance_id,)
         ).fetchone()
@@ -624,6 +646,8 @@ class AllianceRosterSync(commands.Cog):
         if removed:
             lines.append(f"**REMOVED FROM BOT ALLIANCE ({len(removed)})**")
             lines.extend(f"• `{fid}`" for fid in removed)
+        if hold:
+            lines.append(f"**Roster changes deferred.** {hold}")
         chunks, buf = [], ""
         for line in lines:
             if len(buf) + len(line) + 1 > 1850 and buf:
@@ -674,6 +698,7 @@ class AllianceRosterSync(commands.Cog):
                 return
             successful = 0
             failures = []
+            holds = set()
             await interaction.edit_original_response(
                 content=f"Starting roster sync for **{len(rows)}** alliance(s)…",
                 embed=None, view=None,
@@ -686,6 +711,8 @@ class AllianceRosterSync(commands.Cog):
                 try:
                     result = await self._scan_alliance(aid, row["tag"])
                     successful += 1
+                    if result[-1]:
+                        holds.add(result[-1])
                     try:
                         await self._post_report(
                             aid, *result
@@ -696,6 +723,8 @@ class AllianceRosterSync(commands.Cog):
                     log.exception("Roster scan failed for alliance %s", aid)
                     failures.append(f"Alliance {aid}: {str(exc)[:220]}")
             summary = f"Roster sync finished. Successful scans: **{successful}/{len(rows)}**."
+            if holds:
+                summary += "\n**Roster changes deferred.** " + " ".join(sorted(holds))
             if failures:
                 summary += "\n" + "\n".join(f"⚠️ {failure}" for failure in failures[:8])
             hub = RosterHubPanel(self, interaction.user.id)
@@ -706,18 +735,26 @@ class AllianceRosterSync(commands.Cog):
         if self._scan_lock.locked():
             return
         rows = self.db.execute(
-            "SELECT alliance_id,tag,interval_hours FROM alliance_tags WHERE automatic=1 ORDER BY alliance_id"
+            """
+            SELECT t.alliance_id,t.tag,t.interval_hours,t.automatic,s.last_success,s.gift_deferred
+            FROM alliance_tags t LEFT JOIN scan_state s USING (alliance_id)
+            WHERE t.automatic=1 OR s.gift_deferred=1
+            ORDER BY t.alliance_id
+            """
         ).fetchall()
         async with self._scan_lock:
             for row in rows:
                 aid = row["alliance_id"]
-                state = self.db.execute("SELECT last_success FROM scan_state WHERE alliance_id=?", (aid,)).fetchone()
                 try:
-                    last = datetime.fromisoformat(state["last_success"]) if state and state["last_success"] else None
+                    retry_deferred = row["gift_deferred"] and not self._gift_hold()
+                    if not row["automatic"] and not retry_deferred:
+                        continue
+                    state = row["last_success"]
+                    last = datetime.fromisoformat(state) if state else None
                     if last is not None and last.tzinfo is None:
                         last = last.replace(tzinfo=timezone.utc)
                     interval = row["interval_hours"] or self.setting("interval_hours")
-                    if last is not None and utcnow() - last < timedelta(hours=interval):
+                    if not retry_deferred and last is not None and utcnow() - last < timedelta(hours=interval):
                         continue
                     result = await self._scan_alliance(aid, row["tag"])
                     try:
@@ -1470,6 +1507,8 @@ class TargetAllianceSelectView(GlobalAdminView):
                 )
                 await self.cog._post_report(target_id, *result)
                 message = f"Saved {source['tag']} → {linked[1]}. Scanned {result[1]} members."
+                if result[-1]:
+                    message += f"\n**Roster changes deferred.** {result[-1]}"
             except Exception as exc:
                 log.exception("Initial roster scan or report failed for %s", target_id)
                 message = f"Alliance link saved. Scan or report failed: {str(exc)[:500]}"
@@ -1625,6 +1664,10 @@ class ReviewView(GlobalAdminView):
     @discord.ui.button(label="Import All", style=discord.ButtonStyle.success)
     async def import_all(self, interaction, button):
         await interaction.response.defer()
+        hold = self.cog._gift_hold()
+        if hold:
+            await interaction.edit_original_response(content=f"Import on hold. {hold} Select **Import All** again after the hold.")
+            return
         rows = self.cog.db.execute(
             "SELECT * FROM pending_imports WHERE status='pending' ORDER BY discovered_at"
         ).fetchall()

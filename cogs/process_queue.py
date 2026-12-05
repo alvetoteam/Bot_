@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Optional
 
 from discord.ext import commands
@@ -18,6 +18,7 @@ logger = logging.getLogger('bot')
 # Priority constants (lower = higher priority)
 GIFT_VALIDATE = 100
 GIFT_REDEEM = 200
+GIFT_ACTIONS = ('gift_validate', 'gift_redeem', 'gift_redeem_member')
 MEMBER_ADD = 300
 PLAYER_SYNC = 500
 STATE_RESOLVE = 600         # slowest work in the bot; always yields to everything else
@@ -56,6 +57,12 @@ class ProcessQueue(commands.Cog):
         self.conn = sqlite3.connect('db/settings.sqlite', timeout=30.0, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS process_queue_gift_activity (
+                id INTEGER PRIMARY KEY,
+                finished_at TEXT NOT NULL
+            )
+        """)
         self.conn.commit()
         self.cursor = self.conn.cursor()
 
@@ -182,25 +189,49 @@ class ProcessQueue(commands.Cog):
         self.conn.commit()
 
     def mark_completed(self, process_id: int):
-        self.cursor.execute(
-            "UPDATE process_queue SET status = 'completed', completed_at = ? WHERE id = ?",
-            (datetime.now().isoformat(), process_id)
-        )
-        self.conn.commit()
+        self._mark_finished(process_id, 'completed')
 
     def mark_failed(self, process_id: int):
-        self.cursor.execute(
-            "UPDATE process_queue SET status = 'failed', completed_at = ? WHERE id = ?",
-            (datetime.now().isoformat(), process_id)
-        )
-        self.conn.commit()
+        self._mark_finished(process_id, 'failed')
 
     def mark_cancelled(self, process_id: int):
-        self.cursor.execute(
-            "UPDATE process_queue SET status = 'cancelled', completed_at = ? WHERE id = ?",
-            (datetime.now().isoformat(), process_id)
-        )
-        self.conn.commit()
+        self._mark_finished(process_id, 'cancelled')
+
+    def _mark_finished(self, process_id: int, status: str):
+        finished_at = datetime.now().isoformat()
+        with self.conn:
+            self.cursor.execute(
+                "UPDATE process_queue SET status = ?, completed_at = ? WHERE id = ?",
+                (status, finished_at, process_id),
+            )
+            self.cursor.execute("""
+                INSERT INTO process_queue_gift_activity(id, finished_at)
+                SELECT 1, completed_at FROM process_queue
+                WHERE id = ? AND action IN (?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET finished_at = excluded.finished_at
+            """, (process_id, *GIFT_ACTIONS))
+
+    def gift_roster_hold(self) -> Optional[str]:
+        if self.conn.execute("""
+            SELECT 1 FROM process_queue
+            WHERE action IN (?, ?, ?) AND status IN ('queued', 'active')
+            LIMIT 1
+        """, GIFT_ACTIONS).fetchone():
+            return "A gift job is queued or running. Roster changes resume one hour after the gift queue finishes."
+
+        finished_at = self.conn.execute("""
+            SELECT MAX(finished_at) FROM (
+                SELECT finished_at FROM process_queue_gift_activity WHERE id = 1
+                UNION ALL
+                SELECT MAX(completed_at) FROM process_queue
+                WHERE action IN (?, ?, ?) AND status IN ('completed', 'failed', 'cancelled')
+            )
+        """, GIFT_ACTIONS).fetchone()[0]
+        if finished_at:
+            deadline = datetime.fromisoformat(finished_at).astimezone(timezone.utc) + timedelta(hours=1)
+            if datetime.now(timezone.utc) < deadline:
+                return f"Gift queue cooldown ends <t:{int(deadline.timestamp())}:R>."
+        return None
 
     def requeue(self, process_id: int):
         """Set a process back to 'queued' (used when preempted by higher priority work)."""
