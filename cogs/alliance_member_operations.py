@@ -13,6 +13,45 @@ import re
 from .login_handler import LoginHandler
 from .alliance import resolve_alliance_kid, kingdom_lock_reason
 from .process_queue import MEMBER_ADD, PreemptedException
+from .pimp_my_bot import safe_edit_message
+
+def add_member_navigation(view, owner_id, back=None):
+    async def check(interaction):
+        if interaction.user.id == owner_id:
+            return True
+        await interaction.response.send_message("This menu belongs to another user.", ephemeral=True)
+        return False
+
+    view.interaction_check = check
+    if back is not None:
+        back_button = discord.ui.Button(label="Back", style=discord.ButtonStyle.secondary, row=4)
+        back_button.callback = back
+        view.add_item(back_button)
+
+    async def close(interaction):
+        await interaction.response.defer()
+        try:
+            await interaction.delete_original_response()
+        except discord.NotFound:
+            pass
+        except discord.Forbidden:
+            await safe_edit_message(interaction, content="Closed.", clear_attachments=True)
+
+    close_button = discord.ui.Button(label="Close", style=discord.ButtonStyle.danger, row=4)
+    close_button.callback = close
+    view.add_item(close_button)
+    return view
+
+
+def member_page_back(view, embed):
+    async def back(interaction):
+        await safe_edit_message(interaction, embed=embed, view=view, clear_attachments=True)
+    return back
+
+
+def member_result_view(owner_id, back):
+    return add_member_navigation(discord.ui.View(timeout=300), owner_id, back)
+
 
 class PaginationView(discord.ui.View):
     def __init__(self, chunks: List[discord.Embed], author_id: int):
@@ -160,6 +199,11 @@ class AllianceMemberOperations(commands.Cog):
             for i in range(0, len(entries), 25)
         ]
         view = PaginationView(embeds, interaction.user.id)
+
+        async def back(component_interaction):
+            await self.show_main_menu(component_interaction, alliance_id)
+
+        add_member_navigation(view, interaction.user.id, back)
         await view.update_page(interaction)
 
     async def handle_member_operations(self, interaction: discord.Interaction, alliance=None, *, action=None):
@@ -183,19 +227,21 @@ class AllianceMemberOperations(commands.Cog):
 
         owner_id = interaction.user.id
 
+        async def back_to_operations(component_interaction):
+            if action:
+                menu = self.bot.get_cog("MainMenu")
+                if menu is None:
+                    await safe_edit_message(component_interaction, content="Alliance Management is unavailable.")
+                    return
+                await menu.show_alliance_management(component_interaction)
+                return
+            await safe_edit_message(component_interaction, embed=embed, view=operations_view)
+
         class MemberOperationsView(discord.ui.View):
             def __init__(self, cog):
                 super().__init__()
                 self.cog = cog
                 self.bot = cog.bot
-
-            async def interaction_check(self, interaction: discord.Interaction) -> bool:
-                if interaction.user.id == owner_id:
-                    return True
-                await interaction.response.send_message(
-                    "❌ This menu belongs to another user.", ephemeral=True
-                )
-                return False
 
             @discord.ui.button(
                 label="Add Members",
@@ -275,9 +321,10 @@ class AllianceMemberOperations(commands.Cog):
                     
                     async def select_callback(interaction: discord.Interaction):
                         alliance_id = int(view.current_select.values[0])
-                        await interaction.response.send_modal(AddMemberModal(alliance_id))
+                        await interaction.response.send_modal(AddMemberModal(alliance_id, member_page_back(view, select_embed)))
 
                     view.callback = select_callback
+                    add_member_navigation(view, owner_id, back_to_operations)
                     await button_interaction.response.send_message(
                         embed=select_embed,
                         view=view,
@@ -492,21 +539,23 @@ class AllianceMemberOperations(commands.Cog):
                                             description=f"A total of **{len(removed_members)}** members have been successfully deleted.",
                                             color=discord.Color.green()
                                         )
-                                        await confirm_interaction.response.edit_message(embed=success_embed, view=None)
+                                        await confirm_interaction.response.edit_message(
+                                            embed=success_embed, view=member_result_view(owner_id, member_page_back(view, select_embed))
+                                        )
                                     else:
                                         cancel_embed = discord.Embed(
                                             title="❌ Operation Cancelled",
                                             description="Member deletion operation has been cancelled.",
                                             color=discord.Color.orange()
                                         )
-                                        await confirm_interaction.response.edit_message(embed=cancel_embed, view=None)
+                                        await confirm_interaction.response.edit_message(embed=cancel_embed, view=member_result_view(owner_id, member_page_back(member_view, member_embed)))
 
                                 confirm_button.callback = confirm_callback
                                 cancel_button.callback = confirm_callback
                                 
                                 await member_interaction.response.edit_message(
                                     embed=confirm_embed,
-                                    view=confirm_view
+                                    view=add_member_navigation(confirm_view, owner_id, member_page_back(member_view, member_embed))
                                 )
                             
                             elif selected_fids:
@@ -564,9 +613,9 @@ class AllianceMemberOperations(commands.Cog):
                                         color=discord.Color.green()
                                     )
                                     try:
-                                        await member_interaction.response.edit_message(embed=success_embed, view=None)
+                                        await member_interaction.response.edit_message(embed=success_embed, view=member_result_view(owner_id, member_page_back(view, select_embed)))
                                     except:
-                                        await member_interaction.edit_original_response(embed=success_embed, view=None)
+                                        await member_interaction.edit_original_response(embed=success_embed, view=member_result_view(owner_id, member_page_back(view, select_embed)))
 
                                 except Exception as e:
                                     self.log_message(f"Error in bulk member removal: {e}")
@@ -583,10 +632,11 @@ class AllianceMemberOperations(commands.Cog):
                         member_view.callback = member_callback
                         await interaction.response.edit_message(
                             embed=member_embed,
-                            view=member_view
+                            view=add_member_navigation(member_view, owner_id, member_page_back(view, select_embed))
                         )
 
                     view.callback = select_callback
+                    add_member_navigation(view, owner_id, back_to_operations)
                     await button_interaction.response.send_message(
                         embed=select_embed,
                         view=view,
@@ -690,9 +740,9 @@ class AllianceMemberOperations(commands.Cog):
                             members = cursor.fetchall()
                         
                         if not members:
-                            await interaction.response.send_message(
-                                "❌ No members found in this alliance.", 
-                                ephemeral=True
+                            await safe_edit_message(
+                                interaction, content="No members found in this alliance.",
+                                view=member_result_view(owner_id, member_page_back(view, select_embed)),
                             )
                             return
 
@@ -735,23 +785,16 @@ class AllianceMemberOperations(commands.Cog):
                             
                             embeds.append(embed)
 
-                        pagination_view = PaginationView(embeds, interaction.user.id)
-                        
-                        await interaction.response.edit_message(
-                            content="✅ Member list has been generated and posted below.",
-                            embed=None,
-                            view=None
-                        )
-                        
-                        message = await interaction.channel.send(
-                            embed=embeds[0],
-                            view=pagination_view if len(embeds) > 1 else None
-                        )
-                        
-                        if pagination_view:
-                            pagination_view.message = message
+                        pagination_view = PaginationView(embeds, owner_id)
+                        add_member_navigation(pagination_view, owner_id, member_page_back(view, select_embed))
+                        await pagination_view.update_page(interaction)
+                        try:
+                            pagination_view.message = await interaction.original_response()
+                        except discord.HTTPException:
+                            pass
 
                     view.callback = select_callback
+                    add_member_navigation(view, owner_id, back_to_operations)
                     await button_interaction.response.send_message(
                         embed=select_embed,
                         view=view,
@@ -891,9 +934,13 @@ class AllianceMemberOperations(commands.Cog):
                             
                             column_view = ExportColumnSelectView(alliance_id, alliance_name, self.cog, include_alliance=False)
                         
+                        column_view.back_to_picker = member_page_back(view, select_embed)
+                        column_view.parent_embed = column_embed
+                        add_member_navigation(column_view, owner_id, column_view.back_to_picker)
                         await interaction.response.edit_message(embed=column_embed, view=column_view)
 
                     view.callback = select_callback
+                    add_member_navigation(view, owner_id, back_to_operations)
                     await button_interaction.response.send_message(
                         embed=select_embed,
                         view=view,
@@ -908,7 +955,7 @@ class AllianceMemberOperations(commands.Cog):
                     )
             
             @discord.ui.button(
-                label="Main Menu", 
+                label="Back", 
                 emoji="🏠", 
                 style=discord.ButtonStyle.secondary,
                 row=2
@@ -1122,7 +1169,7 @@ class AllianceMemberOperations(commands.Cog):
 
                                         await target_interaction.response.edit_message(
                                             embed=success_embed,
-                                            view=None
+                                            view=member_result_view(owner_id, member_page_back(view, select_embed))
                                         )
 
                                         # Log the bulk transfer
@@ -1140,10 +1187,11 @@ class AllianceMemberOperations(commands.Cog):
                                         )
                                         await target_interaction.response.edit_message(
                                             embed=error_embed,
-                                            view=None
+                                            view=member_result_view(owner_id, member_page_back(member_view, member_embed))
                                         )
 
                                 target_select.callback = target_callback
+                                add_member_navigation(target_view, owner_id, member_page_back(member_view, member_embed))
                                 try:
                                     await member_interaction.response.edit_message(
                                         embed=target_embed,
@@ -1158,7 +1206,7 @@ class AllianceMemberOperations(commands.Cog):
                             member_view.callback = member_callback
                             await interaction.response.edit_message(
                                 embed=member_embed,
-                                view=member_view
+                                view=add_member_navigation(member_view, owner_id, member_page_back(view, select_embed))
                             )
 
                         except Exception as e:
@@ -1169,6 +1217,7 @@ class AllianceMemberOperations(commands.Cog):
                             )
 
                     view.callback = source_callback
+                    add_member_navigation(view, owner_id, back_to_operations)
                     await button_interaction.response.send_message(
                         embed=select_embed,
                         view=view,
@@ -1182,11 +1231,11 @@ class AllianceMemberOperations(commands.Cog):
                         ephemeral=True
                     )
 
-        view = MemberOperationsView(self)
+        operations_view = add_member_navigation(MemberOperationsView(self), owner_id)
         if action:
-            await getattr(view, action).callback(interaction)
+            await getattr(operations_view, action).callback(interaction)
             return
-        await interaction.response.edit_message(embed=embed, view=view)
+        await safe_edit_message(interaction, embed=embed, view=operations_view)
 
     def register_queue_handlers(self, queue):
         queue.register_handler("member_add", self.handle_member_add_process)
@@ -1196,7 +1245,7 @@ class AllianceMemberOperations(commands.Cog):
         if queue is not None:
             self.register_queue_handlers(queue)
 
-    async def add_user(self, interaction: discord.Interaction, alliance_id: int, ids: str):
+    async def add_user(self, interaction: discord.Interaction, alliance_id: int, ids: str, *, back=None):
         alliance_id = int(alliance_id)
         alliances, _, _ = await self.get_admin_alliances(interaction.user.id, interaction.guild_id)
         if not any(aid == alliance_id for aid, _ in alliances):
@@ -1216,7 +1265,10 @@ class AllianceMemberOperations(commands.Cog):
         })
         queue.attach_runtime_context(process_id, {"interaction": interaction})
         try:
-            await interaction.edit_original_response(content=f"Queued **{len(fids)}** player ID(s). Job **#{process_id}**.")
+            await interaction.edit_original_response(
+                content=f"Queued **{len(fids)}** player ID(s). Job **#{process_id}**.",
+                view=member_result_view(interaction.user.id, back),
+            )
         except discord.HTTPException:
             self.log_message(f"Could not show the confirmation for member add #{process_id}.")
 
@@ -1415,8 +1467,9 @@ class AllianceMemberOperations(commands.Cog):
         if custom_id == "main_menu":
             await self.show_main_menu(interaction)
     
-    async def process_member_export(self, interaction: discord.Interaction, alliance_id, alliance_name: str, selected_columns: list, export_format: str):
+    async def process_member_export(self, interaction: discord.Interaction, alliance_id, alliance_name: str, selected_columns: list, export_format: str, *, back=None):
         """Process the member export with selected columns and format"""
+        result_view = member_result_view(interaction.user.id, back)
         try:
             # Update the message to show processing
             processing_embed = discord.Embed(
@@ -1475,7 +1528,7 @@ class AllianceMemberOperations(commands.Cog):
                     description="No members found in this alliance to export.",
                     color=discord.Color.red()
                 )
-                await interaction.edit_original_response(embed=error_embed)
+                await interaction.edit_original_response(embed=error_embed, view=result_view)
                 return
             
             # Create the export file in memory
@@ -1583,12 +1636,11 @@ class AllianceMemberOperations(commands.Cog):
                 summary_embed.color = discord.Color.orange()
                 
                 # Since DM failed, edit the original message with the file
-                await interaction.edit_original_response(embed=summary_embed)
-                # Send file as a follow-up
-                await interaction.followup.send(file=file, ephemeral=True)
+                fallback_file = discord.File(io.BytesIO(file_content.encode("utf-8")), filename=filename)
+                await interaction.edit_original_response(embed=summary_embed, attachments=[fallback_file], view=result_view)
                 return
             
-            await interaction.edit_original_response(embed=summary_embed)
+            await interaction.edit_original_response(embed=summary_embed, view=result_view)
             
         except Exception as e:
             self.log_message(f"Error in process_member_export: {e}")
@@ -1598,9 +1650,9 @@ class AllianceMemberOperations(commands.Cog):
                 color=discord.Color.red()
             )
             if interaction.response.is_done():
-                await interaction.edit_original_response(embed=error_embed)
+                await interaction.edit_original_response(embed=error_embed, view=result_view)
             else:
-                await interaction.response.send_message(embed=error_embed, ephemeral=True)
+                await interaction.response.send_message(embed=error_embed, view=result_view, ephemeral=True)
 
     async def show_main_menu(self, interaction: discord.Interaction, alliance_id=None):
         menu = self.bot.get_cog("MainMenu")
@@ -1613,9 +1665,10 @@ class AllianceMemberOperations(commands.Cog):
 
 
 class AddMemberModal(discord.ui.Modal):
-    def __init__(self, alliance_id):
+    def __init__(self, alliance_id, back=None):
         super().__init__(title="Add Member")
         self.alliance_id = alliance_id
+        self.back = back
         self.add_item(discord.ui.TextInput(
             label="Enter IDs or paste CSV/TSV data",
             placeholder="12345,67890, or newline-separated IDs, or paste your CSV/TSV export",
@@ -1627,8 +1680,8 @@ class AddMemberModal(discord.ui.Modal):
             ids = self.children[0].value
             await interaction.client.get_cog("AllianceMemberOperations").add_user(
                 interaction, 
-                self.alliance_id, 
-                ids
+                self.alliance_id,
+                ids, back=self.back
             )
         except Exception as e:
             print(f"ERROR: Modal submit error - {str(e)}")
@@ -1726,7 +1779,8 @@ class AllianceSelectView(discord.ui.View):
                 alliances=self.alliances,
                 callback=self.callback,
                 context=self.context,
-                cog=self.cog
+                cog=self.cog,
+                back=member_page_back(self, interaction.message.embeds[0] if interaction.message.embeds else None),
             )
             await interaction.response.send_modal(modal)
         except Exception as e:
@@ -1737,13 +1791,14 @@ class AllianceSelectView(discord.ui.View):
             )
 
 class IDSearchModal(discord.ui.Modal):
-    def __init__(self, selected_alliance_id=None, alliances=None, callback=None, context="transfer", cog=None):
+    def __init__(self, selected_alliance_id=None, alliances=None, callback=None, context="transfer", cog=None, back=None):
         super().__init__(title="Select Alliance by ID" if context == "giftcode" else "Search Members with ID")
         self.selected_alliance_id = selected_alliance_id
         self.alliances = alliances
         self.callback = callback
         self.context = context
         self.cog = cog
+        self.back = back
         
         self.add_item(discord.ui.TextInput(
             label="Alliance ID" if context == "giftcode" else "Member ID",
@@ -1858,7 +1913,7 @@ class IDSearchModal(discord.ui.Modal):
 
                             await confirm_interaction.response.edit_message(
                                 embed=success_embed,
-                                view=None
+                                view=member_result_view(interaction.user.id, self.back)
                             )
 
                             # Log the deletion
@@ -1873,7 +1928,7 @@ class IDSearchModal(discord.ui.Modal):
                             )
                             await confirm_interaction.response.edit_message(
                                 embed=error_embed,
-                                view=None
+                                view=member_result_view(interaction.user.id, self.back)
                             )
 
                     async def cancel_callback(cancel_interaction: discord.Interaction):
@@ -1884,9 +1939,10 @@ class IDSearchModal(discord.ui.Modal):
                         )
                         await cancel_interaction.response.edit_message(
                             embed=cancel_embed,
-                            view=None
+                            view=member_result_view(interaction.user.id, self.back)
                         )
 
+                    add_member_navigation(view, interaction.user.id, self.back)
                     confirm_button.callback = confirm_callback
                     cancel_button.callback = cancel_callback
                     view.add_item(confirm_button)
@@ -1962,7 +2018,7 @@ class IDSearchModal(discord.ui.Modal):
 
                         await select_interaction.response.edit_message(
                             embed=success_embed,
-                            view=None
+                            view=member_result_view(interaction.user.id, self.back)
                         )
 
                     except Exception as e:
@@ -1974,9 +2030,10 @@ class IDSearchModal(discord.ui.Modal):
                         )
                         await select_interaction.response.edit_message(
                             embed=error_embed,
-                            view=None
+                            view=member_result_view(interaction.user.id, self.back)
                         )
 
+                add_member_navigation(view, interaction.user.id, self.back)
                 select.callback = select_callback
                 await interaction.response.send_message(
                     embed=embed,
@@ -2209,23 +2266,26 @@ class ExportColumnSelectView(discord.ui.View):
             color=discord.Color.blue()
         )
         
-        format_view = ExportFormatSelectView(self.alliance_id, self.alliance_name, columns, self.cog)
+        back = member_page_back(self, getattr(self, "parent_embed", None) or interaction.message.embeds[0])
+        format_view = ExportFormatSelectView(self.alliance_id, self.alliance_name, columns, self.cog, back)
+        add_member_navigation(format_view, interaction.user.id, back)
         await interaction.response.edit_message(embed=format_embed, view=format_view, content=None)
     
     async def cancel_button(self, interaction: discord.Interaction):
         await interaction.response.edit_message(
             content="❌ Export cancelled.",
             embed=None,
-            view=None
+            view=member_result_view(interaction.user.id, getattr(self, "back_to_picker", None))
         )
 
 class ExportFormatSelectView(discord.ui.View):
-    def __init__(self, alliance_id, alliance_name, selected_columns, cog):
+    def __init__(self, alliance_id, alliance_name, selected_columns, cog, back):
         super().__init__(timeout=300)
         self.alliance_id = alliance_id
         self.alliance_name = alliance_name
         self.selected_columns = selected_columns
         self.cog = cog
+        self.back = back
     
     @discord.ui.button(label="CSV (Comma-separated)", emoji="📊", style=discord.ButtonStyle.primary, custom_id="csv")
     async def csv_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2234,7 +2294,7 @@ class ExportFormatSelectView(discord.ui.View):
             self.alliance_id,
             self.alliance_name,
             self.selected_columns,
-            'csv'
+            'csv', back=self.back
         )
     
     @discord.ui.button(label="TSV (Tab-separated)", emoji="📋", style=discord.ButtonStyle.primary, custom_id="tsv")
@@ -2244,50 +2304,15 @@ class ExportFormatSelectView(discord.ui.View):
             self.alliance_id,
             self.alliance_name,
             self.selected_columns,
-            'tsv'
+            'tsv', back=self.back
         )
-    
-    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, custom_id="back")
-    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        column_embed = discord.Embed(
-            title="📊 Select Export Columns",
-            description=(
-                f"**Alliance:** {self.alliance_name}\n\n"
-                "Click the buttons to toggle columns on/off.\n"
-                "All columns are selected by default.\n\n"
-                "**Available Columns:**\n"
-                "• **ID** - Member ID\n"
-                "• **Name** - Member's nickname\n"
-                "• **TC Level** - Town Center level\n"
-                "• **Kingdom** - Kingdom ID"
-            ),
-            color=discord.Color.blue()
-        )
-        
-        # Check if it's an all-alliance export by checking the alliance_id
-        include_alliance = self.alliance_id == "all"
-        if include_alliance:
-            column_embed.description = (
-                f"**Export Type:** ALL ALLIANCES\n\n"
-                "Click the buttons to toggle columns on/off.\n"
-                "All columns are selected by default.\n\n"
-                "**Available Columns:**\n"
-                "• **Alliance** - Alliance name\n"
-                "• **ID** - Member ID\n"
-                "• **Name** - Member's nickname\n"
-                "• **TC Level** - Town Center level\n"
-                "• **Kingdom** - Kingdom ID"
-            )
-        
-        column_view = ExportColumnSelectView(self.alliance_id, self.alliance_name, self.cog, include_alliance)
-        await interaction.response.edit_message(embed=column_embed, view=column_view)
     
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, custom_id="cancel")
     async def cancel_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(
             content="❌ Export cancelled.",
             embed=None,
-            view=None
+            view=member_result_view(interaction.user.id, self.back)
         )
 
 class MemberSelectView(discord.ui.View):
@@ -2458,7 +2483,8 @@ class MemberSelectView(discord.ui.View):
                 alliances=self.alliances,
                 callback=self.callback,
                 context=self.context,
-                cog=self.cog
+                cog=self.cog,
+                back=member_page_back(self, interaction.message.embeds[0] if interaction.message.embeds else None),
             )
             await interaction.response.send_modal(modal)
         except Exception as e:
@@ -2492,16 +2518,20 @@ class MemberSelectView(discord.ui.View):
         if not self.is_remove_operation:
             return
 
-        await interaction.response.send_message(
-            f"⚠️ This will delete ALL {len(self.members)} members from **{self.source_alliance_name}**. Are you sure?",
-            view=DeleteAllConfirmView(self),
-            ephemeral=True
+        parent_embed = interaction.message.embeds[0] if interaction.message.embeds else None
+        back = member_page_back(self, parent_embed)
+        confirm = DeleteAllConfirmView(self, back)
+        add_member_navigation(confirm, interaction.user.id, back)
+        await interaction.response.edit_message(
+            content=f"⚠️ This will delete ALL {len(self.members)} members from **{self.source_alliance_name}**. Are you sure?",
+            embed=None, view=confirm,
         )
 
 class DeleteAllConfirmView(discord.ui.View):
-    def __init__(self, parent_view):
+    def __init__(self, parent_view, back):
         super().__init__(timeout=60)
         self.parent_view = parent_view
+        self.back = back
 
     @discord.ui.button(label="✅ Confirm Delete All", style=discord.ButtonStyle.danger)
     async def confirm_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2512,12 +2542,7 @@ class DeleteAllConfirmView(discord.ui.View):
 
     @discord.ui.button(label="❌ Cancel", style=discord.ButtonStyle.secondary)
     async def cancel_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cancel_embed = discord.Embed(
-            title="❌ Cancelled",
-            description="Delete all operation cancelled.",
-            color=discord.Color.orange()
-        )
-        await interaction.response.edit_message(embed=cancel_embed, view=None)
+        await self.back(interaction)
 
 async def setup(bot):
     await bot.add_cog(AllianceMemberOperations(bot))
