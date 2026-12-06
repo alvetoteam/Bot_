@@ -118,9 +118,20 @@ class AllianceMemberOperations(commands.Cog):
                 return emoji
         return "🏰"
 
-    async def handle_member_operations(self, interaction: discord.Interaction):
+    async def show_manage_members_for(self, interaction: discord.Interaction, alliance_id: int):
+        alliances, _, _ = await self.get_admin_alliances(interaction.user.id, interaction.guild_id)
+        alliance = next((row for row in alliances if row[0] == alliance_id), None)
+        if alliance is None:
+            await interaction.response.send_message(
+                "❌ You do not have access to this alliance.", ephemeral=True
+            )
+            return
+        await self.handle_member_operations(interaction, alliance)
+
+    async def handle_member_operations(self, interaction: discord.Interaction, alliance=None):
+        scoped_alliance_id, alliance_name = alliance if alliance else (None, None)
         embed = discord.Embed(
-            title="👥 Alliance Member Operations",
+            title=f"👥 {alliance_name} · Manage Members" if alliance_name else "👥 Alliance Member Operations",
             description=(
                 "Please select an operation from below:\n\n"
                 "**Available Operations:**\n"
@@ -136,11 +147,21 @@ class AllianceMemberOperations(commands.Cog):
         
         embed.set_footer(text="Select an option to continue")
 
+        owner_id = interaction.user.id
+
         class MemberOperationsView(discord.ui.View):
             def __init__(self, cog):
                 super().__init__()
                 self.cog = cog
                 self.bot = cog.bot
+
+            async def interaction_check(self, interaction: discord.Interaction) -> bool:
+                if interaction.user.id == owner_id:
+                    return True
+                await interaction.response.send_message(
+                    "❌ This menu belongs to another user.", ephemeral=True
+                )
+                return False
 
             @discord.ui.button(
                 label="Add Members",
@@ -175,6 +196,9 @@ class AllianceMemberOperations(commands.Cog):
                         button_interaction.guild_id
                     )
                     
+                    if scoped_alliance_id is not None:
+                        alliances = [row for row in alliances if row[0] == scoped_alliance_id]
+                        special_alliances = [row for row in special_alliances if row[0] == scoped_alliance_id]
                     if not alliances:
                         await button_interaction.response.send_message(
                             "❌ No alliances found for your permissions.", 
@@ -261,6 +285,9 @@ class AllianceMemberOperations(commands.Cog):
                         button_interaction.guild_id
                     )
                     
+                    if scoped_alliance_id is not None:
+                        alliances = [row for row in alliances if row[0] == scoped_alliance_id]
+                        special_alliances = [row for row in special_alliances if row[0] == scoped_alliance_id]
                     if not alliances:
                         await button_interaction.response.send_message(
                             "❌ Your authorized alliance was not found.", 
@@ -567,6 +594,9 @@ class AllianceMemberOperations(commands.Cog):
                         button_interaction.guild_id
                     )
                     
+                    if scoped_alliance_id is not None:
+                        alliances = [row for row in alliances if row[0] == scoped_alliance_id]
+                        special_alliances = [row for row in special_alliances if row[0] == scoped_alliance_id]
                     if not alliances:
                         await button_interaction.response.send_message(
                             "❌ No alliance found that you have permission for.", 
@@ -732,6 +762,9 @@ class AllianceMemberOperations(commands.Cog):
                         button_interaction.guild_id
                     )
                     
+                    if scoped_alliance_id is not None:
+                        alliances = [row for row in alliances if row[0] == scoped_alliance_id]
+                        special_alliances = [row for row in special_alliances if row[0] == scoped_alliance_id]
                     if not alliances:
                         await button_interaction.response.send_message(
                             "❌ No alliance found with your permissions.", 
@@ -909,7 +942,16 @@ class AllianceMemberOperations(commands.Cog):
                             member_count = cursor.fetchone()[0]
                             alliances_with_counts.append((alliance_id, name, member_count))
 
-                    view = AllianceSelectView(alliances_with_counts, self.cog)
+                    source_alliances = [
+                        row for row in alliances_with_counts
+                        if scoped_alliance_id is None or row[0] == scoped_alliance_id
+                    ]
+                    if not source_alliances:
+                        await button_interaction.response.send_message(
+                            "❌ You do not have access to this alliance.", ephemeral=True
+                        )
+                        return
+                    view = AllianceSelectView(source_alliances, self.cog)
                     
                     async def source_callback(interaction: discord.Interaction):
                         try:
