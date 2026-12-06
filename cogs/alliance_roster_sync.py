@@ -1212,21 +1212,8 @@ class RosterManagementPanel(GlobalAdminView):
 
     @discord.ui.button(label="Review New Members", style=discord.ButtonStyle.secondary, row=2)
     async def review(self, interaction, button):
-        rows = self.cog.db.execute(
-            "SELECT alliance_id,fid,nickname,kid,furnace_lv,power FROM pending_imports "
-            "WHERE status='pending' ORDER BY discovered_at"
-        ).fetchall()
-        if not rows:
-            await interaction.response.edit_message(content="No pending discoveries.")
-            return
-        embed = discord.Embed(title="New Members Review", color=discord.Color.gold())
-        embed.description = "\n".join(
-            f"**{r['nickname']}** — `{r['fid']}` · KID {r['kid']} · Alliance `{r['alliance_id']}`"
-            for r in rows[:40]
-        )
-        await interaction.response.edit_message(
-            embed=embed, view=ReviewView(self.cog, interaction.user.id)
-        )
+        view = ReviewView(self.cog, interaction.user.id)
+        await view.show(interaction)
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
     async def back(self, interaction, button):
@@ -1682,60 +1669,122 @@ class RosterChannelSelectView(GlobalAdminView):
 
 
 class ReviewView(GlobalAdminView):
-    def __init__(self, cog, owner_id):
+    PAGE_SIZE = 15
+
+    def __init__(self, cog, owner_id, page=0):
         super().__init__(cog, owner_id)
         self.cog = cog
+        self.selected = set()
+        count = self.cog.db.execute(
+            "SELECT COUNT(*) FROM pending_imports WHERE status='pending'"
+        ).fetchone()[0]
+        self.pages = max(1, (count + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        self.page = min(max(0, page), self.pages - 1)
+        self.rows = self.cog.db.execute("""
+            SELECT p.*, t.tag FROM pending_imports p
+            LEFT JOIN alliance_tags t ON t.alliance_id = p.alliance_id
+            WHERE p.status='pending'
+            ORDER BY p.discovered_at,p.alliance_id,p.fid LIMIT ? OFFSET ?
+        """, (self.PAGE_SIZE, self.page * self.PAGE_SIZE)).fetchall()
+        self.previous.disabled = self.page == 0
+        self.next_page.disabled = self.page + 1 >= self.pages
+        if self.rows:
+            self.picker = discord.ui.Select(
+                placeholder="Select players on this page", row=0, min_values=0, max_values=len(self.rows),
+                options=[
+                    discord.SelectOption(
+                        label=f"{row['nickname'] or row['fid']} · {row['tag'] or row['alliance_id']}"[:100],
+                        description=f"FID {row['fid']}", value=str(index)
+                    ) for index, row in enumerate(self.rows)
+                ],
+            )
+            self.picker.callback = self.choose
+            self.add_item(self.picker)
 
-    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary)
+    async def show(self, interaction, content=None):
+        embed = discord.Embed(title="New Members Review", color=discord.Color.gold())
+        embed.description = (
+            "\n".join(
+                f"**{discord.utils.escape_markdown(str(r['nickname'] or r['fid']))[:95]}**"
+                f" · `{r['fid']}` · {discord.utils.escape_markdown(str(r['tag'] or r['alliance_id']))[:50]}"
+                for r in self.rows
+            ) or "No pending discoveries."
+        )
+        embed.set_footer(text=f"Page {self.page + 1}/{self.pages} · {len(self.selected)} selected")
+        self.import_selected.disabled = self.keep_selected.disabled = not self.selected
+        await safe_edit_message(interaction, content=content, embed=embed, view=self)
+
+    async def choose(self, interaction):
+        self.selected = set(self.picker.values)
+        for option in self.picker.options:
+            option.default = option.value in self.selected
+        await self.show(interaction)
+
+    @discord.ui.button(label="Previous", row=1)
+    async def previous(self, interaction, button):
+        await ReviewView(self.cog, self.owner_id, self.page - 1).show(interaction)
+
+    @discord.ui.button(label="Next", row=1)
+    async def next_page(self, interaction, button):
+        await ReviewView(self.cog, self.owner_id, self.page + 1).show(interaction)
+
+    @discord.ui.button(label="Back", row=1)
     async def back(self, interaction, button):
         await RosterManagementPanel(self.cog, interaction.user.id).show(interaction)
 
-    @discord.ui.button(label="Import All", style=discord.ButtonStyle.success)
-    async def import_all(self, interaction, button):
+    @discord.ui.button(label="Import Selected", style=discord.ButtonStyle.success, row=2)
+    async def import_selected(self, interaction, button):
+        await self.apply(interaction, import_players=True)
+
+    @discord.ui.button(label="Keep Selected Without Importing", style=discord.ButtonStyle.secondary, row=2)
+    async def keep_selected(self, interaction, button):
+        await self.apply(interaction, import_players=False)
+
+    async def apply(self, interaction, *, import_players):
+        rows = [row for i, row in enumerate(self.rows) if str(i) in self.selected]
         await interaction.response.defer()
-        hold = self.cog._gift_hold()
-        if hold:
-            await interaction.edit_original_response(content=f"Import on hold. {hold} Select **Import All** again after the hold.")
+        if not rows:
+            await self.show(interaction, "Select players first.")
             return
-        rows = self.cog.db.execute(
-            "SELECT * FROM pending_imports WHERE status='pending' ORDER BY discovered_at"
-        ).fetchall()
-        imported = skipped = 0
-        for row in rows:
-            item = {
-                "fid": row["fid"], "nickname": row["nickname"], "kid": row["kid"],
-                "furnace_lv": row["furnace_lv"], "power": row["power"],
-            }
+        if import_players and (hold := self.cog._gift_hold()):
+            await self.show(interaction, f"Import on hold. {hold}")
+            return
+        applied = skipped = 0
+        for selected in rows:
+            key = (selected["alliance_id"], selected["fid"], selected["discovered_at"])
+            row = self.cog.db.execute("""
+                SELECT * FROM pending_imports WHERE alliance_id=? AND fid=?
+                AND discovered_at=? AND status='pending'
+            """, key).fetchone()
+            if row is None:
+                skipped += 1
+                continue
+            if not import_players:
+                self.cog.db.execute("""
+                    UPDATE pending_imports SET status='kept'
+                    WHERE alliance_id=? AND fid=? AND discovered_at=? AND status='pending'
+                """, key)
+                self.cog.db.commit()
+                applied += 1
+                continue
             try:
-                outcome = await self.cog._import_one(row["alliance_id"], item)
+                outcome = await self.cog._import_one(row["alliance_id"], dict(row))
             except Exception:
                 log.exception("Manual roster import failed for player %s.", row["fid"])
                 outcome = "error"
             if outcome == "already-exists":
-                self.cog.db.execute(
-                    "UPDATE pending_imports SET status='already_exists' WHERE alliance_id=? AND fid=?",
-                    (row["alliance_id"], row["fid"]),
-                )
+                self.cog.db.execute("""
+                    UPDATE pending_imports SET status='already_exists'
+                    WHERE alliance_id=? AND fid=? AND discovered_at=? AND status='pending'
+                """, key)
                 self.cog.db.commit()
-            imported += outcome == "imported"
+            applied += outcome == "imported"
             skipped += outcome != "imported"
-        view = RosterManagementPanel(self.cog, interaction.user.id)
-        await interaction.edit_original_response(
-            content=f"Imported: **{imported}** · Skipped: **{skipped}**",
-            embed=view.embed(), view=view,
+        label = "Imported" if import_players else "Kept without importing"
+        await ReviewView(self.cog, self.owner_id, self.page).show(
+            interaction, f"{label}: **{applied}** · Skipped: **{skipped}**"
         )
 
-    @discord.ui.button(label="Keep Without Importing", style=discord.ButtonStyle.secondary)
-    async def keep(self, interaction, button):
-        self.cog.db.execute(
-            "UPDATE pending_imports SET status='kept' WHERE status='pending'"
-        )
-        self.cog.db.commit()
-        panel = RosterManagementPanel(self.cog, interaction.user.id)
-        await interaction.response.edit_message(
-            content="Discoveries kept in Roster Sync; none were added to Users.",
-            embed=panel.embed(), view=panel,
-        )
 
 async def setup(bot):
     await bot.add_cog(AllianceRosterSync(bot))

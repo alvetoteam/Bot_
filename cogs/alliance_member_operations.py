@@ -9,7 +9,10 @@ from datetime import datetime
 import os
 import csv
 import io
+import re
 from .login_handler import LoginHandler
+from .alliance import resolve_alliance_kid, kingdom_lock_reason
+from .process_queue import MEMBER_ADD, PreemptedException
 
 class PaginationView(discord.ui.View):
     def __init__(self, chunks: List[discord.Embed], author_id: int):
@@ -128,7 +131,38 @@ class AllianceMemberOperations(commands.Cog):
             return
         await self.handle_member_operations(interaction, alliance)
 
-    async def handle_member_operations(self, interaction: discord.Interaction, alliance=None):
+    async def show_transfer_members(self, interaction: discord.Interaction):
+        await self.handle_member_operations(interaction, action="transfer_member_button")
+
+    async def show_export_members(self, interaction: discord.Interaction):
+        await self.handle_member_operations(interaction, action="export_members_button")
+
+    async def show_power_rankings_for(self, interaction: discord.Interaction, alliance_id: int):
+        alliances, _, _ = await self.get_admin_alliances(interaction.user.id, interaction.guild_id)
+        name = next((name for aid, name in alliances if aid == alliance_id), None)
+        if name is None:
+            await interaction.response.send_message("You do not have access to this alliance.", ephemeral=True)
+            return
+        columns = {row[1] for row in self.c_users.execute("PRAGMA table_info(users)")}
+        rows = []
+        if "power" in columns:
+            rows = self.c_users.execute(
+                "SELECT fid,nickname,CAST(power AS INTEGER) AS ranking_power FROM users "
+                "WHERE alliance=? AND CAST(power AS INTEGER) > 0 "
+                "ORDER BY ranking_power DESC, fid", (alliance_id,)
+            ).fetchall()
+        entries = [
+            f"**{rank}.** {discord.utils.escape_markdown(str(nickname or fid))[:90]} · **{power:,}**"
+            for rank, (fid, nickname, power) in enumerate(rows, 1)
+        ] or ["No power data is available for this alliance."]
+        embeds = [
+            discord.Embed(title=f"{name} · Power Rankings", description="\n".join(entries[i:i + 25]))
+            for i in range(0, len(entries), 25)
+        ]
+        view = PaginationView(embeds, interaction.user.id)
+        await view.update_page(interaction)
+
+    async def handle_member_operations(self, interaction: discord.Interaction, alliance=None, *, action=None):
         scoped_alliance_id, alliance_name = alliance if alliance else (None, None)
         embed = discord.Embed(
             title=f"👥 {alliance_name} · Manage Members" if alliance_name else "👥 Alliance Member Operations",
@@ -880,7 +914,7 @@ class AllianceMemberOperations(commands.Cog):
                 row=2
             )
             async def main_menu_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-                await self.cog.show_main_menu(interaction)
+                await self.cog.show_main_menu(interaction, scoped_alliance_id)
 
             @discord.ui.button(label="Transfer Members", emoji="🔄", style=discord.ButtonStyle.primary, row=0)
             async def transfer_member_button(self, button_interaction: discord.Interaction, button: discord.ui.Button):
@@ -1149,470 +1183,149 @@ class AllianceMemberOperations(commands.Cog):
                     )
 
         view = MemberOperationsView(self)
+        if action:
+            await getattr(view, action).callback(interaction)
+            return
         await interaction.response.edit_message(embed=embed, view=view)
 
-    async def add_user(self, interaction: discord.Interaction, alliance_id: str, ids: str):
-        self.c_alliance.execute("SELECT name FROM alliance_list WHERE alliance_id = ?", (alliance_id,))
-        alliance_name = self.c_alliance.fetchone()
-        if alliance_name:
-            alliance_name = alliance_name[0]
-        else:
-            await interaction.response.send_message("Alliance not found.", ephemeral=True)
-            return
+    def register_queue_handlers(self, queue):
+        queue.register_handler("member_add", self.handle_member_add_process)
 
-        if not await self.is_admin(interaction.user.id):
-            await interaction.response.send_message("You do not have permission to use this command.", ephemeral=True)
+    async def cog_load(self):
+        queue = self.bot.get_cog("ProcessQueue")
+        if queue is not None:
+            self.register_queue_handlers(queue)
+
+    async def add_user(self, interaction: discord.Interaction, alliance_id: int, ids: str):
+        alliance_id = int(alliance_id)
+        alliances, _, _ = await self.get_admin_alliances(interaction.user.id, interaction.guild_id)
+        if not any(aid == alliance_id for aid, _ in alliances):
+            await interaction.response.send_message("You do not have access to this alliance.", ephemeral=True)
             return
-        
-        # Always add to queue to ensure proper ordering
-        queue_position = await self.login_handler.queue_operation({
-            'type': 'member_addition',
-            'callback': lambda: self._process_add_user(interaction, alliance_id, alliance_name, ids),
-            'description': f"Add members to {alliance_name}",
-            'alliance_id': alliance_id,
-            'interaction': interaction
+        fids = self.parse_member_ids(ids)
+        if not fids:
+            await interaction.response.send_message("Enter at least one valid player ID.", ephemeral=True)
+            return
+        queue = self.bot.get_cog("ProcessQueue")
+        if queue is None:
+            await interaction.response.send_message("The process queue is unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        process_id = queue.enqueue("member_add", MEMBER_ADD, alliance_id=alliance_id, details={
+            "fids": fids, "requester_id": interaction.user.id, "guild_id": interaction.guild_id,
         })
-        
-        # Check if we need to show queue message
-        queue_info = self.login_handler.get_queue_info()
-        # Calculate member count
-        member_count = len(ids.split(',') if ',' in ids else ids.split('\n'))
-        
-        if queue_position > 1:  # Not the first in queue
-            queue_embed = discord.Embed(
-                title="⏳ Operation Queued",
-                description=(
-                    f"Another operation is currently in progress.\n\n"
-                    f"**Your operation has been queued:**\n"
-                    f"📍 Queue Position: `{queue_position}`\n"
-                    f"🏰 Alliance: {alliance_name}\n"
-                    f"👥 Members to add: {member_count}\n\n"
-                    f"You will be notified when your operation starts."
-                ),
-                color=discord.Color.orange()
-            )
-            await interaction.response.send_message(embed=queue_embed, ephemeral=True)
-        else:
-            # First in queue - will start immediately
-            total_count = member_count
-            embed = discord.Embed(
-                title="👥 User Addition Progress", 
-                description=f"Processing {total_count} members for **{alliance_name}**...\n\n**Progress:** `0/{total_count}`", 
-                color=discord.Color.blue()
-            )
-            embed.add_field(
-                name=f"\n✅ Successfully Added (0/{total_count})", 
-                value="-", 
-                inline=False
-            )
-            embed.add_field(
-                name=f"❌ Failed (0/{total_count})", 
-                value="-", 
-                inline=False
-            )
-            embed.add_field(
-                name=f"⚠️ Already Exists (0/{total_count})", 
-                value="-", 
-                inline=False
-            )
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    async def _process_add_user(self, interaction: discord.Interaction, alliance_id: str, alliance_name: str, ids: str):
-        """Process the actual user addition operation"""
-        ids_list = []
-        
-        # Check if this is CSV/TSV data with headers
-        lines = [line.strip() for line in ids.split('\n') if line.strip()]
-        if lines and any(delimiter in lines[0] for delimiter in [',', '\t']):
-            # Detect delimiter
-            delimiter = '\t' if '\t' in lines[0] else ','
-            
-            # Try to parse as CSV/TSV
-            try:
-                reader = csv.reader(io.StringIO(ids), delimiter=delimiter)
-                rows = list(reader)
-                
-                if rows and len(rows) > 1:
-                    # Get headers
-                    headers = [h.strip().lower() for h in rows[0]]
-                    
-                    # Find ID column - look for 'id', 'fid'
-                    id_col_index = None
-                    for i, header in enumerate(headers):
-                        if header in ['id', 'fid']:
-                            id_col_index = i
-                            break
-                    
-                    if id_col_index is not None:
-                        # Extract IDs from data rows
-                        for row in rows[1:]:
-                            if len(row) > id_col_index and row[id_col_index].strip():
-                                # Clean the ID
-                                fid = ''.join(c for c in row[id_col_index] if c.isdigit())
-                                if fid:
-                                    ids_list.append(fid)
-                        
-                        if ids_list:
-                            self.log_message(f"Parsed CSV/TSV import: Found {len(ids_list)} IDs from {len(rows)-1} rows")
-                    else:
-                        # No header found, treat first row as data if it looks like IDs
-                        if rows[0] and rows[0][0].strip().isdigit():
-                            for row in rows:
-                                if row and row[0].strip():
-                                    fid = ''.join(c for c in row[0] if c.isdigit())
-                                    if fid:
-                                        ids_list.append(fid)
-            except Exception as e:
-                self.log_message(f"CSV/TSV parsing failed, falling back to simple parsing: {e}")
-        
-        # If CSV/TSV parsing didn't work or wasn't applicable, use simple parsing
-        if not ids_list:
-            if '\n' in ids:
-                ids_list = [fid.strip() for fid in ids.split('\n') if fid.strip()]
-            else:
-                ids_list = [fid.strip() for fid in ids.split(",") if fid.strip()]
-
-        # Pre-check which IDs already exist in the database
-        already_in_db = []
-        fids_to_process = []
-        
-        for fid in ids_list:
-            self.c_users.execute("SELECT nickname FROM users WHERE fid=?", (fid,))
-            existing = self.c_users.fetchone()
-            if existing:
-                # Member already exists in database
-                already_in_db.append((fid, existing[0]))
-            else:
-                # Member doesn't exist at all
-                fids_to_process.append(fid)
-        
-        total_users = len(ids_list)
-        self.log_message(f"Pre-check complete: {len(already_in_db)} already exist, {len(fids_to_process)} to process")
-        
-        # For queued operations, we need to send a new progress embed
-        if interaction.response.is_done():
-            embed = discord.Embed(
-                title="👥 User Addition Progress", 
-                description=f"Processing {total_users} members...\n\n**Progress:** `0/{total_users}`", 
-                color=discord.Color.blue()
-            )
-            embed.add_field(
-                name=f"✅ Successfully Added (0/{total_users})", 
-                value="-", 
-                inline=False
-            )
-            embed.add_field(
-                name=f"❌ Failed (0/{total_users})", 
-                value="-", 
-                inline=False
-            )
-            embed.add_field(
-                name=f"⚠️ Already Exists (0/{total_users})", 
-                value="-", 
-                inline=False
-            )
-            message = await interaction.followup.send(embed=embed, ephemeral=True)
-        else:
-            # For immediate operations, the progress embed is already sent
-            message = await interaction.original_response()
-            # Get the embed from the existing message
-            embed = (await interaction.original_response()).embeds[0]
-        
-        # Reset rate limit tracking for this operation
-        self.login_handler.api_requests = []
-        
-        # Check API availability before starting
-        embed.description = "🔍 Checking API availability..."
-        await message.edit(embed=embed)
-        
-        await self.login_handler.check_api_availability()
-        
-        if not self.login_handler.api_available:
-            # API unavailable
-            embed.description = "❌ Kingshot API is unavailable. Cannot proceed."
-            embed.color = discord.Color.red()
-            await message.edit(embed=embed)
-            return
-        
-        # Get processing rate from login handler
-        rate_text = self.login_handler.get_processing_rate()
-        
-        # Update embed with rate information
-        queue_info = f"\n📋 **Operations in queue:** {self.login_handler.get_queue_info()['queue_size']}" if self.login_handler.get_queue_info()['queue_size'] > 0 else ""
-        embed.description = f"Processing {total_users} members...\n{rate_text}{queue_info}\n\n**Progress:** `0/{total_users}`"
-        embed.color = discord.Color.blue()
-        await message.edit(embed=embed)
-
-        added_count = 0
-        error_count = 0 
-        already_exists_count = len(already_in_db)
-        added_users = []
-        error_users = []
-        already_exists_users = already_in_db.copy()
-
-        timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        log_file_path = os.path.join(self.log_directory, 'add_memberlog.txt')
-        
-        # Determine input format
-        input_format = "Simple IDs"
-        if '\t' in ids and ',' not in ids.split('\n')[0] if '\n' in ids else ids:
-            input_format = "TSV Format"
-        elif ',' in ids and len(ids.split(',')[0]) > 10:
-            input_format = "CSV Format"
-        
+        queue.attach_runtime_context(process_id, {"interaction": interaction})
         try:
-            with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                log_file.write(f"\n{'='*50}\n")
-                log_file.write(f"Date: {timestamp}\n")
-                log_file.write(f"Administrator: {interaction.user.name} (ID: {interaction.user.id})\n")
-                log_file.write(f"Alliance: {alliance_name} (ID: {alliance_id})\n")
-                log_file.write(f"Input Format: {input_format}\n")
-                # Avoid nested f-strings for Python 3.9+ compatibility
-                if len(ids_list) <= 20:
-                    ids_display = ', '.join(ids_list)
-                else:
-                    ids_display = f"{', '.join(ids_list[:20])}... ({len(ids_list)} total)"
-                log_file.write(f"IDs to Process: {ids_display}\n")
-                log_file.write(f"Total Members to Process: {total_users}\n")
-                log_file.write(f"API Mode: {self.login_handler.get_mode_text()}\n")
-                log_file.write(f"API Available: {self.login_handler.api_available}\n")
-                log_file.write(f"Operations in Queue: {self.login_handler.get_queue_info()['queue_size']}\n")
-                log_file.write('-'*50 + '\n')
+            await interaction.edit_original_response(content=f"Queued **{len(fids)}** player ID(s). Job **#{process_id}**.")
+        except discord.HTTPException:
+            self.log_message(f"Could not show the confirmation for member add #{process_id}.")
 
-            # Update initial display with pre-existing members
-            if already_exists_count > 0:
-                embed.set_field_at(
-                    2,
-                    name=f"⚠️ Already Exists ({already_exists_count}/{total_users})",
-                    value="Existing user list cannot be displayed due to exceeding 70 users" if len(already_exists_users) > 70 
-                    else ", ".join([n for _, n in already_exists_users]) or "-",
-                    inline=False
-                )
-                await message.edit(embed=embed)
-            
-            index = 0
-            while index < len(fids_to_process):
-                fid = fids_to_process[index]
+    @staticmethod
+    def parse_member_ids(ids):
+        header = next((line for line in ids.splitlines() if line.strip()), "")
+        delimiter = "\t" if "\t" in header else ","
+        rows = list(csv.reader(io.StringIO(ids.strip()), delimiter=delimiter))
+        if not rows:
+            return []
+        fields = [part.strip().lower() for part in rows[0]]
+        field = next((idx for idx, key in enumerate(fields) if key in {"fid", "id", "player id"}), None)
+        if field is not None:
+            candidates = [row[field].strip() for row in rows[1:] if len(row) > field]
+        elif len(rows) > 1 and any(not part.strip().isdigit() for row in rows for part in row if part.strip()):
+            candidates = [row[0].strip() for row in rows if row]
+        else:
+            candidates = re.split(r"[,\s]+", ids.strip())
+        return list(dict.fromkeys(str(int(fid)) for fid in candidates
+                                  if re.fullmatch(r"[0-9]{1,19}", fid) and 0 < int(fid) < 2**63))
+
+    async def handle_member_add_process(self, process):
+        queue = self.bot.get_cog("ProcessQueue")
+        details = process["details"]
+        alliance_id = process["alliance_id"]
+        interaction = queue.get_runtime_context(process["id"]).get("interaction")
+
+        async def progress(message):
+            if interaction and not interaction.is_expired():
                 try:
-                    # Update progress
-                    queue_info = f"\n📋 **Operations in queue:** {self.login_handler.get_queue_info()['queue_size']}" if self.login_handler.get_queue_info()['queue_size'] > 0 else ""
-                    current_progress = already_exists_count + index + 1
-                    embed.description = f"Processing {total_users} members...\n{rate_text}{queue_info}\n\n**Progress:** `{current_progress}/{total_users}`"
-                    await message.edit(embed=embed)
-                    
-                    # Fetch player data using login handler
-                    result = await self.login_handler.fetch_player_data(fid)
-                    
-                    with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                        log_file.write(f"\nAPI Response for ID {fid}:\n")
-                        log_file.write(f"Status: {result['status']}\n")
-                    
-                    if result['status'] == 'rate_limited':
-                        # Handle rate limiting with countdown
-                        wait_time = result.get('wait_time', 60)
-                        countdown_start = time.time()
-                        remaining_time = wait_time
-                        
-                        with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                            log_file.write(f"Rate limit reached - Total wait time: {wait_time:.1f} seconds\n")
-                        
-                        # Update display with countdown
-                        while remaining_time > 0:
-                            queue_info = f"\n📋 **Operations in queue:** {self.login_handler.get_queue_info()['queue_size']}" if self.login_handler.get_queue_info()['queue_size'] > 0 else ""
-                            embed.description = f"⚠️ Rate limit reached. Waiting {remaining_time:.0f} seconds...{queue_info}"
-                            embed.color = discord.Color.orange()
-                            await message.edit(embed=embed)
-                            
-                            # Wait for up to 5 seconds before updating
-                            await asyncio.sleep(min(5, remaining_time))
-                            elapsed = time.time() - countdown_start
-                            remaining_time = max(0, wait_time - elapsed)
-                        
-                        embed.color = discord.Color.blue()
-                        continue  # Retry this request
-                    
-                    if result['status'] == 'success':
-                        data = result['data']
-                        with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                            log_file.write(f"API Response Data: {str(data)}\n")
-                        
-                        nickname = data.get('nickname')
-                        furnace_lv = data.get('stove_lv', 0)
-                        stove_lv_content = data.get('stove_lv_content', None)
-                        kid = data.get('kid', None)
+                    await interaction.edit_original_response(content=message)
+                except discord.HTTPException:
+                    pass
 
-                        if nickname:
-                            try: # Since we pre-filtered, this ID should not exist in database
-                                self.c_users.execute("""
-                                    INSERT INTO users (fid, nickname, furnace_lv, kid, stove_lv_content, alliance)
-                                    VALUES (?, ?, ?, ?, ?, ?)
-                                """, (fid, nickname, furnace_lv, kid, stove_lv_content, alliance_id))
-                                self.conn_users.commit()
-                                
-                                with open(self.log_file, 'a', encoding='utf-8') as f:
-                                    f.write(f"[{timestamp}] Successfully added member - ID: {fid}, Nickname: {nickname}, Level: {furnace_lv}\n")
-                                
-                                added_count += 1
-                                added_users.append((fid, nickname))
-                                
-                                embed.set_field_at(
-                                    0,
-                                    name=f"✅ Successfully Added ({added_count}/{total_users})",
-                                    value="User list cannot be displayed due to exceeding 70 users" if len(added_users) > 70 
-                                    else ", ".join([n for _, n in added_users]) or "-",
-                                    inline=False
-                                )
-                                await message.edit(embed=embed)
-                                
-                            except sqlite3.IntegrityError as e:
-                                # This shouldn't happen since we pre-filtered, but handle it just in case
-                                with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                                    log_file.write(f"ERROR: Member already exists (race condition?) - ID {fid}: {str(e)}\n")
-                                already_exists_count += 1
-                                already_exists_users.append((fid, nickname))
-                                
-                                embed.set_field_at(
-                                    2,
-                                    name=f"⚠️ Already Exists ({already_exists_count}/{total_users})",
-                                    value="Existing user list cannot be displayed due to exceeding 70 users" if len(already_exists_users) > 70 
-                                    else ", ".join([n for _, n in already_exists_users]) or "-",
-                                    inline=False
-                                )
-                                await message.edit(embed=embed)
-                                
-                            except Exception as e:
-                                with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                                    log_file.write(f"ERROR: Database error for ID {fid}: {str(e)}\n")
-                                error_count += 1
-                                error_users.append(fid)
-                                
-                                embed.set_field_at(
-                                    1,
-                                    name=f"❌ Failed ({error_count}/{total_users})",
-                                    value="Error list cannot be displayed due to exceeding 70 users" if len(error_users) > 70 
-                                    else ", ".join(error_users) or "-",
-                                    inline=False
-                                )
-                                await message.edit(embed=embed)
-                        else:
-                            # No nickname in API response
-                            error_count += 1
-                            error_users.append(fid)
-                    else:
-                            # Handle other error statuses
-                            error_msg = result.get('error_message', 'Unknown error')
-                            with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                                log_file.write(f"ERROR: {error_msg} for ID {fid}\n")
-                            error_count += 1
-                            if fid not in error_users:
-                                error_users.append(fid)
-                            embed.set_field_at(
-                                1,
-                                name=f"❌ Failed ({error_count}/{total_users})",
-                                value="Error list cannot be displayed due to exceeding 70 users" if len(error_users) > 70 
-                                else ", ".join(error_users) or "-",
-                                inline=False
-                            )
-                            await message.edit(embed=embed)
-                    
-                    index += 1
+        alliances, _, _ = await self.get_admin_alliances(details.get("requester_id"), details.get("guild_id"))
+        name = next((name for aid, name in alliances if aid == alliance_id), None)
+        if name is None:
+            await progress("Member addition stopped because access to this alliance is unavailable.")
+            raise RuntimeError("Member addition requires access to the target alliance.")
 
-                except Exception as e:
-                    with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                        log_file.write(f"ERROR: Request failed for ID {fid}: {str(e)}\n")
-                        error_count += 1
-                        error_users.append(fid)
-                        await message.edit(embed=embed)
-                        index += 1
-
-            embed.set_field_at(0, name=f"✅ Successfully Added ({added_count}/{total_users})",
-                value="User list cannot be displayed due to exceeding 70 users" if len(added_users) > 70 
-                else ", ".join([nickname for _, nickname in added_users]) or "-",
-                inline=False
-            )
-            
-            embed.set_field_at(1, name=f"❌ Failed ({error_count}/{total_users})",
-                value="Error list cannot be displayed due to exceeding 70 users" if len(error_users) > 70 
-                else ", ".join(error_users) or "-",
-                inline=False
-            )
-            
-            embed.set_field_at(2, name=f"⚠️ Already Exists ({already_exists_count}/{total_users})",
-                value="Existing user list cannot be displayed due to exceeding 70 users" if len(already_exists_users) > 70 
-                else ", ".join([nickname for _, nickname in already_exists_users]) or "-",
-                inline=False
-            )
-
-            await message.edit(embed=embed)
-
-            try:
-                with sqlite3.connect('db/settings.sqlite') as settings_db:
-                    cursor = settings_db.cursor()
-                    cursor.execute("""
-                        SELECT channel_id 
-                        FROM alliance_logs 
-                        WHERE alliance_id = ?
-                    """, (alliance_id,))
-                    alliance_log_result = cursor.fetchone()
-                    
-                    if alliance_log_result and alliance_log_result[0]:
-                        log_embed = discord.Embed(
-                            title="👥 Members Added to Alliance",
-                            description=(
-                                f"**Alliance:** {alliance_name}\n"
-                                f"**Administrator:** {interaction.user.name} (`{interaction.user.id}`)\n"
-                                f"**Date:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
-                                f"**Results:**\n"
-                                f"✅ Successfully Added: {added_count}\n"
-                                f"❌ Failed: {error_count}\n"
-                                f"⚠️ Already Exists: {already_exists_count}\n\n"
-                                "**Added IDs:**\n"
-                                f"```\n{', '.join(ids_list)}\n```"
-                            ),
-                            color=discord.Color.green()
+        fids = details.get("fids") or self.parse_member_ids(details.get("ids", ""))
+        if not fids:
+            raise RuntimeError("The member-add job has no player IDs.")
+        state = details.get("member_add_progress", {})
+        done, added, existing, failed = (state.get(key, 0) for key in ("done", "added", "existing", "failed"))
+        if done < len(fids) and not self.login_handler.available_apis:
+            availability = await self.login_handler.check_apis_availability()
+            if not availability.get("api1_available"):
+                await progress("Kingshot player lookup is unavailable. Try again later.")
+                raise RuntimeError("Kingshot player lookup is unavailable.")
+        while done < len(fids):
+            if queue.should_preempt():
+                if queue.stop_requested():
+                    await progress(f"Member addition stopped after **{done}/{len(fids)}** player IDs.")
+                raise PreemptedException()
+            fid = fids[done]
+            if self.c_users.execute("SELECT 1 FROM users WHERE fid=?", (fid,)).fetchone():
+                existing += 1
+            else:
+                result = await self.login_handler.fetch_player_data(fid)
+                if queue.should_preempt():
+                    if queue.stop_requested():
+                        await progress(f"Member addition stopped after **{done}/{len(fids)}** player IDs.")
+                    raise PreemptedException()
+                if result["status"] == "rate_limited":
+                    wait = max(1, result.get("wait_time") or 60)
+                    while wait > 0:
+                        if queue.should_preempt():
+                            if queue.stop_requested():
+                                await progress(f"Member addition stopped after **{done}/{len(fids)}** player IDs.")
+                            raise PreemptedException()
+                        step = min(wait, 2)
+                        await asyncio.sleep(step)
+                        wait -= step
+                    continue
+                data = result.get("data") or {}
+                ok, locked_kid = resolve_alliance_kid(alliance_id)
+                if (result["status"] != "success" or not data.get("nickname") or not ok
+                        or (locked_kid is not None and kingdom_lock_reason(locked_kid, data.get("kid")))):
+                    failed += 1
+                    self.log_message(f"Member add #{process['id']}: player {fid} could not be added ({result['status']}).")
+                else:
+                    with self.conn_users:
+                        self.c_users.execute(
+                            "INSERT INTO users(fid,nickname,furnace_lv,kid,stove_lv_content,alliance) "
+                            "VALUES (?,?,?,?,?,?) ON CONFLICT(fid) DO NOTHING",
+                            (fid, data["nickname"], data.get("stove_lv") or 0, data.get("kid"),
+                             data.get("stove_lv_content"), alliance_id),
                         )
+                    inserted = self.c_users.rowcount == 1
+                    added += int(inserted)
+                    existing += int(not inserted)
+            done += 1
+            details["member_add_progress"] = dict(done=done, added=added, existing=existing, failed=failed)
+            queue.update_details(process["id"], details)
+            if done % 5 == 0 and done < len(fids):
+                await progress(f"Processed **{done}/{len(fids)}** player IDs for **{name}**.")
 
-                        try:
-                            alliance_channel_id = int(alliance_log_result[0])
-                            alliance_log_channel = self.bot.get_channel(alliance_channel_id)
-                            if alliance_log_channel:
-                                await alliance_log_channel.send(embed=log_embed)
-                        except Exception as e:
-                            with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                                log_file.write(f"ERROR: Alliance Log Sending Error: {str(e)}\n")
-
-            except Exception as e:
-                with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                    log_file.write(f"ERROR: Log record error: {str(e)}\n")
-
-            with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                log_file.write(f"\nFinal Results:\n")
-                log_file.write(f"Successfully Added: {added_count}\n")
-                log_file.write(f"Failed: {error_count}\n")
-                log_file.write(f"Already Exists: {already_exists_count}\n")
-                log_file.write(f"API Mode: {self.login_handler.get_mode_text()}\n")
-                log_file.write(f"API Requests: {len(self.login_handler.api_requests)}\n")
-                log_file.write(f"{'='*50}\n")
-
-        except Exception as e:
-            with open(log_file_path, 'a', encoding='utf-8') as log_file:
-                log_file.write(f"CRITICAL ERROR: {str(e)}\n")
-                log_file.write(f"{'='*50}\n")
-
-        # Calculate total processing time
-        end_time = datetime.now()
-        start_time = datetime.strptime(timestamp, '%Y-%m-%d %H:%M:%S')
-        processing_time = (end_time - start_time).total_seconds()
-        
-        queue_info = f"📋 **Operations still in queue:** {self.login_handler.get_queue_info()['queue_size']}" if self.login_handler.get_queue_info()['queue_size'] > 0 else ""
-        
-        embed.title = "✅ User Addition Completed"
-        embed.description = (
-            f"Process completed for {total_users} members.\n"
-            f"**Processing Time:** {processing_time:.1f} seconds{queue_info}\n\n"
-        )
-        embed.color = discord.Color.green()
-        await message.edit(embed=embed)
+        summary = f"Member addition for **{name}** · Added **{added}** · Already exists **{existing}** · Failed **{failed}**."
+        await progress(summary)
+        self.log_message(f"Member add #{process['id']}: {summary}")
+        with sqlite3.connect("db/settings.sqlite") as db:
+            row = db.execute("SELECT channel_id FROM alliance_logs WHERE alliance_id=?", (alliance_id,)).fetchone()
+        channel = self.bot.get_channel(row[0]) if row and row[0] else None
+        if channel is not None:
+            try:
+                await channel.send(summary, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                self.log_message(f"Could not post member add #{process['id']} to the alliance log.")
 
     async def is_admin(self, user_id):
         try:
@@ -1889,28 +1602,15 @@ class AllianceMemberOperations(commands.Cog):
             else:
                 await interaction.response.send_message(embed=error_embed, ephemeral=True)
 
-    async def show_main_menu(self, interaction: discord.Interaction):
-        try:
-            alliance_cog = self.bot.get_cog("Alliance")
-            if alliance_cog:
-                await alliance_cog.show_main_menu(interaction)
-            else:
-                await interaction.response.send_message(
-                    "❌ An error occurred while returning to main menu.",
-                    ephemeral=True
-                )
-        except Exception as e:
-            self.log_message(f"[ERROR] Main Menu error in member operations: {e}")
-            if not interaction.response.is_done():
-                await interaction.response.send_message(
-                    "❌ An error occurred while returning to main menu.", 
-                    ephemeral=True
-                )
-            else:
-                await interaction.followup.send(
-                    "❌ An error occurred while returning to main menu.",
-                    ephemeral=True
-                )
+    async def show_main_menu(self, interaction: discord.Interaction, alliance_id=None):
+        menu = self.bot.get_cog("MainMenu")
+        if menu is None:
+            await interaction.response.send_message("Main menu is unavailable.", ephemeral=True)
+        elif alliance_id is not None:
+            await menu.show_alliance_hub(interaction, alliance_id)
+        else:
+            await menu.show_main_menu(interaction)
+
 
 class AddMemberModal(discord.ui.Modal):
     def __init__(self, alliance_id):
@@ -2038,7 +1738,7 @@ class AllianceSelectView(discord.ui.View):
 
 class IDSearchModal(discord.ui.Modal):
     def __init__(self, selected_alliance_id=None, alliances=None, callback=None, context="transfer", cog=None):
-        super().__init__(title="Search Members with ID")
+        super().__init__(title="Select Alliance by ID" if context == "giftcode" else "Search Members with ID")
         self.selected_alliance_id = selected_alliance_id
         self.alliances = alliances
         self.callback = callback
@@ -2046,7 +1746,7 @@ class IDSearchModal(discord.ui.Modal):
         self.cog = cog
         
         self.add_item(discord.ui.TextInput(
-            label="Member ID",
+            label="Alliance ID" if context == "giftcode" else "Member ID",
             placeholder="Example: 12345",
             min_length=1,
             max_length=20,
@@ -2065,6 +1765,14 @@ class IDSearchModal(discord.ui.Modal):
                 )
                 return
             
+            if self.context == "giftcode":
+                alliance = next((aid for aid, *_ in self.alliances if str(aid) == fid), None)
+                if alliance is None or self.callback is None:
+                    await interaction.response.send_message("Choose an available alliance ID.", ephemeral=True)
+                    return
+                await self.callback(interaction, alliance_id=alliance)
+                return
+
             # Check if we're in a history context
             if self.context in ["furnace_history", "nickname_history"]:
                 # Get the Changes cog
